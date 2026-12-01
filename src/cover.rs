@@ -68,46 +68,69 @@ pub fn thumbnail(image: &RgbImage) -> RgbImage {
 }
 
 pub fn supports_protocol(protocol: ProtocolType) -> bool {
-    matches!(protocol, ProtocolType::Kitty | ProtocolType::Iterm2)
+    matches!(
+        protocol,
+        ProtocolType::Kitty | ProtocolType::Iterm2 | ProtocolType::Sixel
+    )
 }
 
-/* Largest first: 1280x720, then 640x480, then 480x360. Not every song has
- * the two bigger ones; YouTube answers 404 for those and the next is tried. */
+/// How many times a cover download is tried before giving up.
+const ATTEMPTS: u32 = 3;
+
+/// A JPEG that got cut off mid-download still decodes: the decoder fills in
+/// what's missing, so you'd see only the top of the cover. A complete file
+/// starts with the SOI marker and ends with the EOI marker (maybe followed
+/// by a few padding bytes), so anything else gets thrown away.
+fn is_complete_jpeg(bytes: &[u8]) -> bool {
+    bytes.len() > 4
+        && bytes[..2] == [0xFF, 0xD8]
+        && bytes[bytes.len().saturating_sub(64)..]
+            .windows(2)
+            .any(|pair| pair == [0xFF, 0xD9])
+}
+
 const THUMBNAILS: [&str; 3] = ["maxresdefault", "sddefault", "hqdefault"];
 
 fn thumbnail_url(id: &str, name: &str) -> String {
     format!("https://i.ytimg.com/vi/{id}/{name}.jpg")
 }
 
-fn download(url: &str) -> Option<DynamicImage> {
-    let response = ureq::get(url)
-        .timeout(Duration::from_secs(10))
+fn download(id: &str, name: &str) -> Option<Vec<u8>> {
+    let response = ureq::get(&thumbnail_url(id, name))
+        .config()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
         .call()
         .ok()?;
     let mut bytes = Vec::new();
     response
+        .into_body()
         .into_reader()
-        .take(4 * 1024 * 1024)
+        .take(2 * 1024 * 1024)
         .read_to_end(&mut bytes)
         .ok()?;
+    is_complete_jpeg(&bytes).then_some(bytes)
+}
+
+/// Use the same track artwork as Discord, with a small decoded image kept in memory.
+pub fn fetch(id: &str) -> Option<RgbImage> {
+    if !is_valid_id(id) {
+        return None;
+    }
+    // this runs on its own thread, so waiting between tries is fine
+    let bytes = (0..ATTEMPTS).find_map(|attempt| {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        THUMBNAILS.iter().find_map(|name| download(id, name))
+    })?;
     let mut reader =
         image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(4096);
     limits.max_image_height = Some(4096);
     reader.limits(limits);
-    reader.decode().ok()
-}
-
-/// The sharpest artwork YouTube has for the track, as a square cover.
-pub fn fetch(id: &str) -> Option<RgbImage> {
-    if !is_valid_id(id) {
-        return None;
-    }
-    THUMBNAILS
-        .iter()
-        .find_map(|name| download(&thumbnail_url(id, name)))
-        .map(square_cover)
+    Some(square_cover(reader.decode().ok()?))
 }
 
 #[cfg(test)]
@@ -115,26 +138,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn asks_for_the_largest_artwork_first() {
-        assert_eq!(
-            thumbnail_url("dQw4w9WgXcQ", THUMBNAILS[0]),
-            "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg"
-        );
-        assert_eq!(THUMBNAILS.last(), Some(&"hqdefault"));
-    }
-
-    #[test]
     fn requires_a_real_image_protocol() {
         assert!(supports_protocol(ProtocolType::Kitty));
         assert!(supports_protocol(ProtocolType::Iterm2));
         assert!(!supports_protocol(ProtocolType::Halfblocks));
-        assert!(!supports_protocol(ProtocolType::Sixel));
+        assert!(supports_protocol(ProtocolType::Sixel));
     }
 
     #[test]
     fn creates_both_graphics_protocols() {
         for protocol in [ProtocolType::Kitty, ProtocolType::Iterm2] {
-            let mut picker = ratatui_image::picker::Picker::from_fontsize((10, 20));
+            let mut picker = ratatui_image::picker::Picker::halfblocks();
             picker.set_protocol_type(protocol);
             let image = image::RgbImage::from_pixel(16, 16, image::Rgb([255, 0, 0]));
             let state = picker.new_resize_protocol(image.into());
@@ -147,6 +161,22 @@ mod tests {
                 _ => panic!("unexpected graphics protocol state"),
             }
         }
+    }
+
+    #[test]
+    fn rejects_cut_off_jpegs() {
+        assert!(is_complete_jpeg(&[
+            0xFF, 0xD8, 0x00, 0x01, 0x02, 0xFF, 0xD9
+        ]));
+        // trailing padding after the end marker is fine
+        assert!(is_complete_jpeg(&[
+            0xFF, 0xD8, 0x00, 0x01, 0xFF, 0xD9, 0x00, 0x00
+        ]));
+        // cut off before the end marker
+        assert!(!is_complete_jpeg(&[0xFF, 0xD8, 0x00, 0x01, 0x02, 0x03]));
+        // not a JPEG at all, or empty
+        assert!(!is_complete_jpeg(b"<html>error</html>\xFF\xD9"));
+        assert!(!is_complete_jpeg(&[]));
     }
 
     #[test]

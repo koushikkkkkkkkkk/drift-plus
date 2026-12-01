@@ -2,6 +2,13 @@
 
 Changes to drift. Loosely follows [Keep A Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.7.0] - Upstream integration
+
+- Merge upstream through `95071ea`, preserving drift-plus additions.
+- Stage/card views, local likes, rename, speed, sleep, setup, completions, scrobbling, cross-platform controls, dependency and playback fixes.
+- Keep cover-only view and high-resolution art; preserve linked playlist identity on rename.
+- Document a branch-aware one-command Cargo update.
+
 ### Added
 
 - drift-plus: tighter YouTube Music integration

@@ -85,6 +85,36 @@ pub struct Discord {
     pub client_id: String,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Lastfm {
+    pub api_key: String,
+    pub api_secret: String,
+}
+
+impl Lastfm {
+    /// The API key and shared secret, if both are filled
+    pub fn credentials(&self) -> Option<(&str, &str)> {
+        let key = self.api_key.trim();
+        let secret = self.api_secret.trim();
+        (!key.is_empty() && !secret.is_empty()).then_some((key, secret))
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Listenbrainz {
+    pub token: String,
+}
+
+impl Listenbrainz {
+    /// The user token, if filled
+    pub fn token(&self) -> Option<&str> {
+        let token = self.token.trim();
+        (!token.is_empty()).then_some(token)
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Audio {
@@ -96,9 +126,9 @@ pub struct Audio {
     pub stream_cookies: bool,
     pub player_client: String,
     pub ytdlp_args: Vec<String>,
+    pub stream_client: String,
 }
 
-#[cfg(unix)]
 impl Default for Audio {
     fn default() -> Self {
         Audio {
@@ -110,6 +140,7 @@ impl Default for Audio {
             stream_cookies: false,
             player_client: String::new(),
             ytdlp_args: Vec::new(),
+            stream_client: String::new(),
         }
     }
 }
@@ -164,6 +195,12 @@ impl Audio {
             Some(path) => Some(format!("file:{}", path.display())),
             None => self.cookies().map(str::to_string),
         }
+    }
+
+    /// YouTube player client for yt-dlp when streaming, if one is set.
+    pub fn stream_client(&self) -> Option<&str> {
+        let c = self.stream_client.trim();
+        (!c.is_empty()).then_some(c)
     }
 
     /// Whether a track should be downloaded to the cache before playing,
@@ -237,6 +274,8 @@ pub struct Config {
     pub artist: Artist,
     pub ui: Ui,
     pub discord: Discord,
+    pub lastfm: Lastfm,
+    pub listenbrainz: Listenbrainz,
     pub audio: Audio,
     pub youtube: Youtube,
     pub keys: HashMap<String, Keys>,
@@ -249,7 +288,7 @@ impl Config {
         Ok(Store::dir()?.join("config.toml"))
     }
 
-    pub fn render(p: &Playback, a: &Artist, u: &Ui, d: &Discord, au: &Audio) -> String {
+    pub fn render(p: &Playback, a: &Artist, u: &Ui, d: &Discord, l: &Lastfm, au: &Audio) -> String {
         let accent = match u.accent {
             Color::Reset => "reset",
             Color::Black => "black",
@@ -303,6 +342,18 @@ accent = \"{accent}\"
 # \"Listening to\") and paste its Application ID here. Empty means off.
 client_id = \"{client_id}\"
 
+[lastfm]
+# Scrobble what you play to Last.fm. Create an API account at
+# https://www.last.fm/api/account/create, paste its API key and shared secret
+# here, then run `drift --lastfm-login` once. Empty means its off.
+api_key = {lastfm_key}
+api_secret = {lastfm_secret}
+
+[listenbrainz]
+# Scrobble what you play to ListenBrainz. Copy your user token from
+# https://listenbrainz.org/settings/ and paste it here. Empty means it's off.
+token = \"\"
+
 [audio]
 # false: stream songs straight from YouTube (starts playing right away).
 # true:  download songs to the cache first, then play (and prefetch the next one).
@@ -346,11 +397,13 @@ prewarm = true
 # Also look up the song under the cursor after resting on it for a moment, so
 # Enter starts it right away.
 prewarm_selected = true
+# The streaming client yt-dlp uses to fetch audio URLS.
+stream_client = \"{stream_client}\"
 
 [keys]
 # Remap keys here. Each line sets an action to one key or a list of keys and
 # replaces that action's default keys. Everything you leave out keeps its vim
-# default. See the README for the list of actions.
+# default. See README for the list of actions.
 # Write keys as a character (\"x\", \"G\"), a name (space, enter, esc, tab, backtab,
 # backspace, delete, home, end, pageup, pagedown, up, down, left, right, f1-f12),
 # ctrl+key (\"ctrl+d\") or a sequence (\"gg\", \"ctrl+x g\"). An empty list unbinds.
@@ -369,6 +422,8 @@ prewarm_selected = true
             popular = a.popular_first,
             accent = accent,
             client_id = d.client_id,
+            lastfm_key = toml::Value::String(l.api_key.clone()),
+            lastfm_secret = toml::Value::String(l.api_secret.clone()),
             download = au.download,
             dl_max = au.download_max_minutes,
             download_dir = toml::Value::String(au.download_dir.clone()),
@@ -383,6 +438,7 @@ prewarm_selected = true
                     .map(toml::Value::String)
                     .collect()
             ),
+            stream_client = au.stream_client.replace(['\\', '"'], ""),
         )
     }
 
@@ -402,6 +458,7 @@ prewarm_selected = true
                     &Artist::default(),
                     &Ui::default(),
                     &Discord::default(),
+                    &Lastfm::default(),
                     &Audio::default(),
                 ));
                 return (Config::default(), None);
@@ -494,6 +551,7 @@ pub fn migrate_legacy() {
         &Artist::default(),
         &Ui::default(),
         &Discord::default(),
+        &Lastfm::default(),
         &Audio::default(),
     ));
 }
@@ -509,6 +567,7 @@ mod tests {
             &Artist::default(),
             &Ui::default(),
             &Discord::default(),
+            &Lastfm::default(),
             &Audio::default(),
         );
         let c: Config = toml::from_str(&text).unwrap();
@@ -613,6 +672,7 @@ mod tests {
             &Artist::default(),
             &u,
             &Discord::default(),
+            &Lastfm::default(),
             &Audio::default(),
         );
         let c: Config = toml::from_str(&text).unwrap();
@@ -634,15 +694,57 @@ mod tests {
     }
 
     #[test]
+    fn lastfm_section() {
+        let c: Config = toml::from_str("").unwrap();
+        assert_eq!(c.lastfm.credentials(), None);
+        let c: Config = toml::from_str("[lastfm]\napi_key = \"key\"").unwrap();
+        assert_eq!(c.lastfm.credentials(), None, "the secret is required too");
+        let c: Config =
+            toml::from_str("[lastfm]\napi_key = \" key \"\napi_secret = \" secret \"").unwrap();
+        assert_eq!(c.lastfm.credentials(), Some(("key", "secret")));
+    }
+
+    #[test]
+    fn listenbrainz_section() {
+        let c: Config = toml::from_str("").unwrap();
+        assert_eq!(c.listenbrainz.token(), None);
+        let c: Config = toml::from_str("[listenbrainz]\ntoken = \"  \"").unwrap();
+        assert_eq!(c.listenbrainz.token(), None, "a blank token means off");
+        let c: Config = toml::from_str("[listenbrainz]\ntoken = \" abc \"").unwrap();
+        assert_eq!(c.listenbrainz.token(), Some("abc"));
+    }
+
+    #[test]
+    fn lastfm_roundtrip() {
+        let l = Lastfm {
+            api_key: "abc123".into(),
+            api_secret: "se\"cr\\et".into(),
+        };
+        let text = Config::render(
+            &Playback::default(),
+            &Artist::default(),
+            &Ui::default(),
+            &Discord::default(),
+            &l,
+            &Audio::default(),
+        );
+        let c: Config = toml::from_str(&text).unwrap();
+        assert_eq!(c.lastfm.api_key, "abc123");
+        assert_eq!(c.lastfm.api_secret, "se\"cr\\et");
+    }
+
+    #[test]
     fn audio_section() {
         let c: Config = toml::from_str("").unwrap();
         assert!(!c.audio.download);
         assert_eq!(c.audio.cookies(), None);
+        assert_eq!(c.audio.stream_client(), None);
         let c: Config = toml::from_str(
-            "[audio]\ndownload = true\ndownload_max_minutes = 10\ncookies_from_browser = \" firefox \"",
+            "[audio]\ndownload = true\ndownload_max_minutes = 10\ncookies_from_browser = \" firefox \"\nstream_client = \" android_vr \"",
         )
         .unwrap();
         assert_eq!(c.audio.cookies(), Some("firefox"));
+        assert_eq!(c.audio.stream_client(), Some("android_vr"));
         assert!(c.audio.should_download(Some(600)));
         assert!(!c.audio.should_download(Some(601)));
         assert!(!c.audio.should_download(None));
@@ -703,6 +805,7 @@ mod tests {
                 &Artist::default(),
                 &Ui::default(),
                 &Discord::default(),
+                &Lastfm::default(),
                 &audio,
             );
             let c: Config = toml::from_str(&text).unwrap();
@@ -747,6 +850,7 @@ mod tests {
             download: true,
             download_max_minutes: 30,
             cookies_from_browser: "chrome".into(),
+            stream_client: "android_vr".into(),
             ..Audio::default()
         };
         let text = Config::render(
@@ -754,11 +858,13 @@ mod tests {
             &Artist::default(),
             &Ui::default(),
             &Discord::default(),
+            &Lastfm::default(),
             &a,
         );
         let c: Config = toml::from_str(&text).unwrap();
         assert!(c.audio.download);
         assert_eq!(c.audio.download_max_minutes, 30);
         assert_eq!(c.audio.cookies(), Some("chrome"));
+        assert_eq!(c.audio.stream_client(), Some("android_vr"));
     }
 }

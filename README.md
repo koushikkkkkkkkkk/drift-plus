@@ -435,3 +435,37 @@ Recent changes are listed in [CHANGELOG.md](CHANGELOG.md).
 ## License
 
 drift-plus is a modified version of [Drift](https://github.com/socatlolmeow/drift) by socatlolmeow. Like Drift, it is free software, released under the [GNU General Public License version 3 or later](https://www.gnu.org/licenses/gpl-3.0.html).
+
+## Upstream refresh (drift 1.7 and subsequent main updates)
+
+Integrated upstream through `95071ea`: stage/card layouts and their rendering fix,
+local Liked Songs (`f`, `:like`, `:unlike`), playlist renaming, `:speed`,
+`:sleep`, first-run setup, shell completions, Last.fm and ListenBrainz scrobbling,
+Windows/macOS media controls, Discord metadata fixes, subprocess timeouts,
+UA-aware streaming and dependency updates. See [upstream changelog](docs/upstream-changelog.md)
+and [media controls](docs/mpris.md). Local likes do not like a track on YouTube.
+
+`F` now cycles **lyrics → cover only → cover + lyrics → stage → card → player**.
+Our account sync, autoplay, high-resolution thumbnail fallbacks and cookie settings
+are preserved. Scrobbling is opt-in: configure `[lastfm]` (`api_key`, `api_secret`)
+and run `drift-plus --lastfm-login`, or configure `[listenbrainz]` (`token`).
+Generate completions with `drift-plus --completions bash` (also zsh/fish/etc.).
+
+### One-command install/update
+
+Until PR #1 is merged, install or update the working branch with:
+
+```sh
+cargo install --locked --git https://github.com/koushikkkkkkkkkk/drift-plus --branch arena/b61e3c17-drift-plus drift-plus
+```
+
+Cargo checks the branch for changes and rebuilds when needed. Add `--force` only
+if you need to reinstall the same revision. Requires a current stable Rust toolchain
+(at least 1.88), a C compiler, `mpv` and `yt-dlp`. Update yt-dlp separately with your
+package manager. After the PR is merged, omit `--branch arena/b61e3c17-drift-plus`
+to follow `main` instead. Configuration/playlists are not removed by this command.
+
+`paru -Syu` will **not** update a Cargo-installed binary. This fork has not been
+published to the AUR; an upstream `drift` package is a different application.
+A future `drift-plus-git` AUR package could use `paru -Syu --devel`, but requires
+publishing and maintaining an AUR recipe first.

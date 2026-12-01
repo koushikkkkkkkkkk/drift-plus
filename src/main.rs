@@ -6,37 +6,76 @@ mod discord;
 mod download;
 mod history;
 mod keys;
+mod lastfm;
+mod listenbrainz;
 mod lyrics;
 mod model;
 mod mpris;
 mod player;
+mod scrobble;
 mod session;
+mod setup;
 mod store;
 mod sync;
 mod sys;
 mod ui;
 mod ytmusic;
 
+use std::io::{self, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use anyhow::Result;
+use clap::{CommandFactory, Parser};
+use clap_complete::Shell;
+use ratatui::crossterm::cursor::{MoveTo, RestorePosition, SavePosition};
 use ratatui::crossterm::event::{self, Event};
+use ratatui::crossterm::style::Print;
+use ratatui::crossterm::queue;
 use ratatui::DefaultTerminal;
 
 use app::{App, AppEvent};
 
-const USAGE: &str = "\
-drift-plus - vim-style terminal player for YouTube Music (no login needed)
+#[derive(Parser)]
+#[command(
+    version,
+    about = "A vim-style terminal player for YouTube Music (no login needed)",
+    after_help = "Inside the player press ? for key bindings and :help for commands."
+)]
+struct Cli {
+    #[arg(
+        value_name = "QUERY",
+        conflicts_with = "action",
+        help = "Start the player and run this search first"
+    )]
+    query: Vec<String>,
 
-USAGE:
-    drift-plus [QUERY...]      start the player, optionally running a search first
-    drift-plus --check         verify that mpv and yt-dlp are installed
-    drift-plus --help          show this help
-    drift-plus --version
+    #[arg(
+        long,
+        group = "action",
+        help = "Verify that mpv and yt-dlp are installed"
+    )]
+    check: bool,
 
-Inside the player press ? for key bindings and :help for commands.";
+    #[arg(
+        long,
+        group = "action",
+        help = "Sign in to Last.fm so plays are scrobbled"
+    )]
+    lastfm_login: bool,
+
+    #[arg(long, group = "action", help = "Sign out of Last.fm")]
+    lastfm_logout: bool,
+
+    #[arg(
+        long,
+        group = "action",
+        value_name = "SHELL",
+        help = "Print a shell completion script"
+    )]
+    completions: Option<Shell>,
+}
 
 fn tool_version(name: &str) -> Option<String> {
     let mut cmd = Command::new(name);
@@ -83,30 +122,56 @@ fn missing_dependencies(verbose: bool) -> Vec<String> {
     missing
 }
 
+fn exit_code(result: Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("-h") | Some("--help") => {
-            println!("{USAGE}");
-            return ExitCode::SUCCESS;
+    let cli = Cli::parse();
+
+    if let Some(shell) = cli.completions {
+        clap_complete::generate(shell, &mut Cli::command(), "drift-plus", &mut io::stdout());
+        return ExitCode::SUCCESS;
+    }
+    if cli.check {
+        let missing = missing_dependencies(true);
+        return if missing.is_empty() {
+            println!("All dependencies found.");
+            ExitCode::SUCCESS
+        } else {
+            for m in &missing {
+                eprintln!("{m}");
+            }
+            ExitCode::FAILURE
+        };
+    }
+    if cli.lastfm_login {
+        let (cfg, warning) = config::Config::load();
+        if let Some(w) = warning {
+            eprintln!("warning: {w}");
         }
-        Some("-V") | Some("--version") => {
-            println!("drift-plus {}", env!("CARGO_PKG_VERSION"));
-            return ExitCode::SUCCESS;
+        return exit_code(lastfm::login(&cfg.lastfm));
+    }
+    if cli.lastfm_logout {
+        return exit_code(lastfm::logout());
+    }
+
+    if setup::needed() {
+        let tools = [
+            ("mpv", tool_version("mpv")),
+            ("yt-dlp", tool_version("yt-dlp")),
+        ];
+        match setup::run(&tools) {
+            Ok(setup::Outcome::Quit) => return ExitCode::SUCCESS,
+            Ok(_) => {}
+            Err(e) => eprintln!("warning: setup failed: {e:#}"),
         }
-        Some("--check") => {
-            let missing = missing_dependencies(true);
-            return if missing.is_empty() {
-                println!("All dependencies found.");
-                ExitCode::SUCCESS
-            } else {
-                for m in &missing {
-                    eprintln!("{m}");
-                }
-                ExitCode::FAILURE
-            };
-        }
-        _ => {}
     }
 
     let missing = missing_dependencies(false);
@@ -119,7 +184,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let initial = (!args.is_empty()).then(|| args.join(" "));
+    let initial = (!cli.query.is_empty()).then(|| cli.query.join(" "));
     match run(initial) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -152,19 +217,49 @@ fn run(initial_query: Option<String>) -> Result<()> {
     result
 }
 
+fn show_sixel(image: Option<app::SixelImage>, shown: Option<u64>) -> Result<Option<u64>> {
+    let Some(image) = image else {
+        return Ok(None);
+    };
+    let fingerprint = image.fingerprint();
+    if shown == Some(fingerprint) {
+        return Ok(shown);
+    }
+    let mut out = io::stdout().lock();
+    queue!(
+        out,
+        SavePosition,
+        MoveTo(image.x, image.y),
+        Print(&image.data),
+        RestorePosition
+    )?;
+    out.flush()?;
+    Ok(Some(fingerprint))
+}
+
 fn event_loop(
     terminal: &mut DefaultTerminal,
     app: &mut App,
     rx: &mpsc::Receiver<AppEvent>,
 ) -> Result<()> {
+    let mut screen = (app.screen_key(), terminal.size()?);
+    let mut shown_sixel = None;
     while !app.should_quit {
+        let current = (app.screen_key(), terminal.size()?);
+        if current != screen {
+            terminal.clear()?;
+            screen = current;
+            shown_sixel = None;
+        }
         terminal.draw(|f| ui::draw(f, app))?;
+        shown_sixel = show_sixel(app.sixel.take(), shown_sixel)?;
 
         if event::poll(Duration::from_millis(100))? {
             if let Event::Key(key) = event::read()? {
                 app.on_key(key);
             }
         }
+        mpris::pump();
         while let Ok(ev) = rx.try_recv() {
             app.on_event(ev);
         }

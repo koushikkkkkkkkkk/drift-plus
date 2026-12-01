@@ -18,6 +18,7 @@ const SONGS_FILTER: &str = "EgWKAQIIAWoMEA4QChADEAQQCRAF";
 const ARTISTS_FILTER: &str = "EgWKAQIgAWoMEA4QChADEAQQCRAF";
 const UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
 const FALLBACK_COUNT: usize = 25;
+const YTDLP_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -226,10 +227,12 @@ fn find_continuation(v: &Value) -> Option<String> {
 fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(12))
-            .user_agent(UA)
-            .build()
+        ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(12)))
+                .user_agent(UA)
+                .build(),
+        )
     })
 }
 
@@ -242,12 +245,13 @@ fn post(url: &str, mut body: Value) -> Result<Value> {
     }});
     let resp = agent()
         .post(url)
-        .set("Origin", "https://music.youtube.com")
-        .set("Referer", "https://music.youtube.com/")
-        .set("Cookie", "SOCS=CAI")
+        .header("Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/")
+        .header("Cookie", "SOCS=CAI")
         .send_json(body)
         .map_err(|e| anyhow!("request failed: {e}"))?;
-    resp.into_json::<Value>()
+    resp.into_body()
+        .read_json::<Value>()
         .context("invalid JSON from YouTube Music")
 }
 
@@ -601,9 +605,8 @@ fn ytdlp_entries_with(target: &str, cookies: Option<&str>) -> Result<Vec<Track>>
     ])
     .arg(target)
     .stdin(Stdio::null());
-    let out = crate::sys::no_window(&mut cmd)
-        .output()
-        .map_err(|e| anyhow!("could not run yt-dlp ({e}); is it installed and on PATH?"))?;
+    let out = crate::player::run_ytdlp(crate::sys::no_window(&mut cmd), YTDLP_TIMEOUT)
+        .map_err(anyhow::Error::msg)?;
 
     let tracks = parse_ytdlp_lines(&String::from_utf8_lossy(&out.stdout));
     if tracks.is_empty() && !out.status.success() {

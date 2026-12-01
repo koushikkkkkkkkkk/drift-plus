@@ -13,6 +13,14 @@ pub enum DownloadTarget {
     All,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SleepArg {
+    Show,
+    Minutes(u64),
+    AfterSong,
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Search(String),
@@ -36,6 +44,8 @@ pub enum Command {
     ShowRecent,
     ShowMostPlayed,
     Volume(Amount),
+    Speed(Amount),
+    Sleep(SleepArg),
     Seek(Amount),
     Shuffle,
     Repeat(Option<RepeatMode>),
@@ -46,7 +56,9 @@ pub enum Command {
     Load(String),
     Append(String),
     DeletePlaylist(String),
+    RenamePlaylist(String, String),
     AddTo(String),
+    Like(bool),
     Import(String),
     Artist,
     Similar,
@@ -84,6 +96,8 @@ pub const COMMAND_NAMES: &[&str] = &[
     "recent",
     "mostplayed",
     "volume",
+    "speed",
+    "sleep",
     "seek",
     "shuffle",
     "repeat",
@@ -93,7 +107,10 @@ pub const COMMAND_NAMES: &[&str] = &[
     "load",
     "append",
     "delpl",
+    "rename",
     "addto",
+    "like",
+    "unlike",
     "import",
     "artist",
     "similar",
@@ -137,6 +154,29 @@ fn name_arg(arg: &str, cmd: &str) -> Result<String, String> {
         Err(format!("usage: :{cmd} <name>"))
     } else {
         Ok(a.to_string())
+    }
+}
+
+fn parse_speed(arg: &str) -> Result<Amount, String> {
+    let a = arg.trim().trim_end_matches(['x', 'X']);
+    if a.eq_ignore_ascii_case("reset") {
+        return Ok(Amount::Abs(1.0));
+    }
+    let err = || format!(":speed: cannot understand '{arg}'  (e.g. 1.25, +0.25, reset)");
+    let num = |s: &str| {
+        s.parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(err)
+    };
+    if let Some(rest) = a.strip_prefix('+') {
+        Ok(Amount::Delta(num(rest)?))
+    } else if let Some(rest) = a.strip_prefix('-') {
+        Ok(Amount::Delta(-num(rest)?))
+    } else if a.is_empty() {
+        Err("usage: :speed <value>  (e.g. 1.25, +0.25, reset)".to_string())
+    } else {
+        Ok(Amount::Abs(num(a)?))
     }
 }
 
@@ -200,6 +240,16 @@ pub fn parse(line: &str) -> Result<Option<Command>, String> {
         "recent" | "history" => ShowRecent,
         "mostplayed" | "most" => ShowMostPlayed,
         "volume" | "vol" | "v" => Volume(parse_amount(arg, "volume")?),
+        "speed" | "spd" => Speed(parse_speed(arg)?),
+        "sleep" => Sleep(match arg.to_ascii_lowercase().as_str() {
+            "" => SleepArg::Show,
+            "song" | "track" => SleepArg::AfterSong,
+            "off" | "cancel" | "stop" => SleepArg::Off,
+            minutes => match minutes.parse::<u64>() {
+                Ok(m) if (1..=1440).contains(&m) => SleepArg::Minutes(m),
+                _ => return Err("usage: :sleep [minutes|song|off]".into()),
+            },
+        }),
         "seek" => Seek(parse_amount(arg, "seek")?),
         "shuffle" => Shuffle,
         "repeat" => match arg.to_ascii_lowercase().as_str() {
@@ -216,7 +266,19 @@ pub fn parse(line: &str) -> Result<Option<Command>, String> {
         "load" | "e" => Load(name_arg(arg, "load")?),
         "append" => Append(name_arg(arg, "append")?),
         "delpl" | "deletepl" | "delete" => DeletePlaylist(name_arg(arg, "delpl")?),
+        "rename" => {
+            let (old, new) = match rest.strip_prefix('"') {
+                Some(r) => r.split_once('"').unwrap_or((r, "")),
+                None => rest.split_once('"').unwrap_or((rest, "")),
+            };
+            if old.is_empty() | new.is_empty() {
+                return Err("usage: :rename <playlist> <new name>".into());
+            }
+            RenamePlaylist(name_arg(old, "rename")?, name_arg(new, "rename")?)
+        }
         "addto" => AddTo(name_arg(arg, "addto")?),
+        "like" | "love" => Like(true),
+        "unlike" => Like(false),
         "import" => {
             if arg.is_empty() {
                 return Err("usage: :import <youtube / youtube music playlist URL>".into());
@@ -296,6 +358,24 @@ mod tests {
         assert!(parse("download unknown").is_err());
         assert!(parse("download all extra").is_err());
         assert!(COMMAND_NAMES.contains(&"download"));
+    }
+
+    #[test]
+    fn sleep_commands() {
+        for (input, arg) in [
+            ("sleep", SleepArg::Show),
+            ("sleep 30", SleepArg::Minutes(30)),
+            (":sleep 1440", SleepArg::Minutes(1440)),
+            ("sleep song", SleepArg::AfterSong),
+            ("sleep OFF", SleepArg::Off),
+            ("sleep cancel", SleepArg::Off),
+        ] {
+            assert_eq!(parse(input), Ok(Some(Command::Sleep(arg))));
+        }
+        for bad in ["sleep 0", "sleep 1441", "sleep -5", "sleep 1.5", "sleep soon"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        assert!(COMMAND_NAMES.contains(&"sleep"));
     }
 
     #[test]
@@ -393,12 +473,42 @@ mod tests {
     }
 
     #[test]
+    fn like_commands() {
+        assert_eq!(parse("like"), Ok(Some(Command::Like(true))));
+        assert_eq!(parse(":love"), Ok(Some(Command::Like(true))));
+        assert_eq!(parse("unlike"), Ok(Some(Command::Like(false))));
+        assert!(COMMAND_NAMES.contains(&"like") && COMMAND_NAMES.contains(&"unlike"));
+    }
+
+    #[test]
     fn playlists() {
         assert_eq!(
             parse(r#"save "my mix""#),
             Ok(Some(Command::Save("my mix".into())))
         );
         assert!(parse("save").is_err());
+        assert_eq!(
+            parse("speed 1.25"),
+            Ok(Some(Command::Speed(Amount::Abs(1.25))))
+        );
+        assert_eq!(
+            parse("speed 1.5x"),
+            Ok(Some(Command::Speed(Amount::Abs(1.5))))
+        );
+        assert_eq!(
+            parse("spd +0.25"),
+            Ok(Some(Command::Speed(Amount::Delta(0.25))))
+        );
+        assert_eq!(
+            parse("speed -0.1"),
+            Ok(Some(Command::Speed(Amount::Delta(-0.1))))
+        );
+        assert_eq!(
+            parse("speed reset"),
+            Ok(Some(Command::Speed(Amount::Abs(1.0))))
+        );
+        assert!(parse("speed").is_err());
+        assert!(parse("speed fast").is_err());
         assert_eq!(
             parse("save! my mix"),
             Ok(Some(Command::SaveForce("my mix".into())))

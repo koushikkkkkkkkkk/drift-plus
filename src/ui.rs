@@ -1,27 +1,37 @@
+use std::collections::HashSet;
+
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
-use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Cell, Clear, Paragraph, Row, Table, Wrap};
 use ratatui::Frame;
 
-use crate::app::{App, Level, LyricsState, MenuAction, Mode, PlayState, SearchKind, View, NO_KEY};
+use crate::app::{
+    App, Level, LyricsState, MenuAction, Mode, PlayState, SearchKind, SixelImage, View, NO_KEY,
+};
 use crate::lyrics::Lyrics;
 use crate::model::{fmt_time, Track};
+use crate::store::LIKED_SONGS;
+use ratatui_image::picker::ProtocolType;
 use ratatui_image::{Resize, StatefulImage};
 
-/* The three ways lyrics get drawn: the side panel, centered fullscreen, and
-the left-aligned column next to the cover art. */
+/* The five ways lyrics get drawn: the side panel, centered fullscreen, the
+left-aligned column next to the cover art, the small centered window under
+the cover in the stage view, and the small left-aligned window in the card. */
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LyricsLayout {
     Panel,
     Full,
     Cover,
+    Stage,
+    Card,
 }
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 /* Cursor row: accent-colored bold text plus a bar, no filled background. */
 const CURSOR: &str = "▎";
+const HEART: &str = "♥";
 const LYRIC_HIGHLIGHT_BG: Color = Color::Rgb(30, 30, 30);
 
 fn selected_style(accent: Color) -> Style {
@@ -36,6 +46,10 @@ fn cursor_text(text: &str) -> String {
     }
 }
 
+fn liked_style() -> Style {
+    Style::new().fg(Color::Red)
+}
+
 fn header_style() -> Style {
     Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD)
 }
@@ -45,6 +59,7 @@ fn dim() -> Style {
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
+    app.sixel = None;
     let area = f.area();
     let artwork_mode = app.mode.has_cover();
     let [top, body, playing] = Layout::vertical([
@@ -63,10 +78,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
                 body.width,
                 area.bottom().saturating_sub(body.y),
             );
-            if app.mode == Mode::Artwork {
-                draw_artwork_only(f, app, artwork);
-            } else {
-                draw_lyrics_artwork(f, app, artwork);
+            match app.mode {
+                Mode::Artwork => draw_artwork_only(f, app, artwork),
+                Mode::LyricsStage => draw_lyrics_stage(f, app, artwork),
+                Mode::LyricsCard => draw_lyrics_card(f, app, artwork),
+                _ => draw_lyrics_artwork(f, app, artwork),
             }
         } else {
             draw_lyrics(f, app, body, LyricsLayout::Full);
@@ -220,10 +236,19 @@ fn playing_marker(app: &App) -> Option<(String, &'static str)> {
     Some((id, marker))
 }
 
+fn heart_cell(liked: &HashSet<&str>, id: &str) -> Cell<'static> {
+    if liked.contains(id) {
+        Cell::from(HEART).style(liked_style())
+    } else {
+        Cell::from("")
+    }
+}
+
 fn track_rows<'a>(
     tracks: &'a [Track],
     playing: Option<(&str, &'a str)>,
     show_album: bool,
+    liked: &HashSet<&str>,
 ) -> Vec<Row<'a>> {
     tracks
         .iter()
@@ -237,6 +262,7 @@ fn track_rows<'a>(
             };
             let mut cells = vec![
                 Cell::from(marker),
+                heart_cell(liked, &t.id),
                 Cell::from(format!("{:>3}", i + 1)).style(dim()),
                 Cell::from(t.title.as_str()),
                 Cell::from(t.artist.as_str()),
@@ -263,8 +289,9 @@ fn track_table<'a>(
     block: Block<'a>,
     accent: Color,
 ) -> Table<'a> {
-    let mut header = vec!["", "  #", "Title", "Artist"];
+    let mut header = vec!["", "", "  #", "Title", "Artist"];
     let mut widths = vec![
+        Constraint::Length(2),
         Constraint::Length(2),
         Constraint::Length(4),
         Constraint::Fill(3),
@@ -346,7 +373,8 @@ fn draw_tracks(f: &mut Frame, app: &mut App, area: Rect, view: View) {
         };
         return empty_hint(f, block, area, hint);
     }
-    let rows = track_rows(tracks, playing, show_album);
+    let liked = app.store.liked_ids();
+    let rows = track_rows(tracks, playing, show_album, &liked);
     let table = track_table(rows, show_album, block, app.accent);
     let idx = view.idx();
     f.render_stateful_widget(table, area, &mut app.states[idx]);
@@ -468,6 +496,7 @@ fn draw_history(f: &mut Frame, app: &mut App, area: Rect, most_played: bool) {
     let show_album = area.width >= 88;
     let now = playing_marker(app);
     let playing = now.as_ref().map(|(id, marker)| (id.as_str(), *marker));
+    let liked = app.store.liked_ids();
     let mut rows = Vec::with_capacity(entries.len());
     for (i, entry) in entries.iter().enumerate() {
         let track = &entry.track;
@@ -479,6 +508,7 @@ fn draw_history(f: &mut Frame, app: &mut App, area: Rect, most_played: bool) {
         };
         let mut cells = vec![
             Cell::from(marker),
+            heart_cell(&liked, &track.id),
             Cell::from(format!("{:>3}", i + 1)).style(dim()),
             Cell::from(track.title.as_str()),
             Cell::from(track.artist.as_str()),
@@ -497,8 +527,9 @@ fn draw_history(f: &mut Frame, app: &mut App, area: Rect, most_played: bool) {
             row
         });
     }
-    let mut header = vec!["", "  #", "Title", "Artist"];
+    let mut header = vec!["", "", "  #", "Title", "Artist"];
     let mut widths = vec![
+        Constraint::Length(2),
         Constraint::Length(2),
         Constraint::Length(4),
         Constraint::Fill(3),
@@ -562,7 +593,8 @@ fn draw_open_playlist(f: &mut Frame, app: &mut App, area: Rect, name: &str) {
         );
     }
     let show_album = area.width >= 76;
-    let rows = track_rows(tracks, playing, show_album);
+    let liked = app.store.liked_ids();
+    let rows = track_rows(tracks, playing, show_album, &liked);
     let table = track_table(rows, show_album, block, app.accent);
     f.render_stateful_widget(table, area, &mut app.pl_state);
 }
@@ -602,25 +634,24 @@ fn draw_playlists(f: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
-    let rows: Vec<Row> = app
-        .store
-        .playlists
+    let names = app.store.names();
+    let rows: Vec<Row> = names
         .iter()
         .enumerate()
-        .map(|(i, (name, tracks))| {
-            /* playlists that follow YouTube Music get a marker */
-            let label = if app.is_linked(name) {
-                Line::from(vec![
-                    Span::raw(name.as_str()),
-                    Span::styled("  \u{21bb}", Style::new().fg(app.accent)),
-                ])
+        .map(|(i, &name)| {
+            let count = app.store.playlists.get(name).map_or(0, Vec::len);
+            let name_cell = if name == LIKED_SONGS {
+                Cell::from(Line::from(vec![
+                    Span::styled(format!("{HEART} "), liked_style()),
+                    Span::raw(name),
+                ]))
             } else {
-                Line::from(name.as_str())
+                Cell::from(Line::from(vec![Span::raw(name), Span::styled(if app.is_linked(name) { "  ↻" } else { "" }, Style::new().fg(app.accent))]))
             };
             Row::new(vec![
                 Cell::from(format!("{:>2}", i + 1)).style(dim()),
-                Cell::from(label),
-                Cell::from(format!("{}", tracks.len())).style(dim()),
+                name_cell,
+                Cell::from(count.to_string()).style(dim()),
             ])
         })
         .collect();
@@ -646,7 +677,8 @@ fn draw_playlists(f: &mut Frame, app: &mut App, area: Rect) {
     {
         Some(tracks) if !tracks.is_empty() => {
             let show_album = right.width >= 70;
-            let rows = track_rows(tracks, None, show_album);
+            let liked = app.store.liked_ids();
+            let rows = track_rows(tracks, None, show_album, &liked);
             f.render_widget(
                 track_table(rows, show_album, preview_block, app.accent),
                 right,
@@ -732,9 +764,13 @@ fn draw_now_playing(f: &mut Frame, app: &App, area: Rect) {
                 dim()
             },
         ),
-        Span::raw("   "),
-        Span::styled("vol ", dim()),
     ];
+    if let Some(label) = app.sleep_label() {
+        flags.push(Span::raw("   "));
+        flags.push(Span::styled(format!("sleep {label}"), on));
+    }
+    flags.push(Span::raw("   "));
+    flags.push(Span::styled("vol ", dim()));
     for i in 0..vol_cells {
         flags.push(if i < vol_fill.min(vol_cells) {
             Span::styled(
@@ -780,6 +816,9 @@ fn draw_now_playing(f: &mut Frame, app: &App, area: Rect) {
             ));
             spans.push(Span::styled("  ·  ", dim()));
             spans.push(Span::styled(t.artist.clone(), Style::new().fg(app.accent)));
+            if app.store.is_liked(&t.id) {
+                spans.push(Span::styled(format!("  {HEART}"), liked_style()));
+            }
         }
         (Some(t), false) => spans.push(Span::styled(
             format!("Last played: {} — {}", t.title, t.artist),
@@ -826,20 +865,25 @@ fn draw_now_playing(f: &mut Frame, app: &App, area: Rect) {
 
 fn draw_lyrics_header(f: &mut Frame, app: &App, area: Rect) {
     let unsynced = matches!(&app.lyrics, LyricsState::Ready(l) if !l.synced);
-    let mut title = vec![
-        Span::styled(" Drift+", Style::new().fg(app.accent).bold()),
-        Span::styled(
+    // the stage and card views stay clean, so they skip the "Drift · ..." title
+    let show_title = !matches!(app.mode, Mode::LyricsStage | Mode::LyricsCard);
+    let mut title = Vec::new();
+    if show_title {
+        title.push(Span::styled(" Drift+", Style::new().fg(app.accent).bold()));
+        title.push(Span::styled(
             match app.mode {
                 Mode::Artwork => "  ·  Cover",
                 Mode::LyricsArtwork => "  ·  Lyrics / cover",
                 _ => "  ·  Lyrics",
             },
             dim(),
-        ),
-    ];
+        ));
+    }
     let unsynced = unsynced && app.mode != Mode::Artwork;
     if unsynced {
-        title.push(Span::styled("  ·  not synced", dim()));
+        // still worth knowing about, even without the title
+        let note = if show_title { "  ·  not synced" } else { " not synced" };
+        title.push(Span::styled(note, dim()));
     }
     f.render_widget(Paragraph::new(Line::from(title)), area);
 
@@ -858,6 +902,8 @@ fn draw_lyrics_header(f: &mut Frame, app: &App, area: Rect) {
         match app.mode {
             Mode::Lyrics => "cover",
             Mode::Artwork => "cover + lyrics",
+            Mode::LyricsArtwork => "stage view",
+            Mode::LyricsStage => "card view",
             _ => "close",
         },
     ));
@@ -882,6 +928,240 @@ fn draw_lyrics_artwork(f: &mut Frame, app: &mut App, area: Rect) {
             .areas(area);
     draw_cover_track(f, app, track);
     draw_lyrics(f, app, lyrics, LyricsLayout::Cover);
+}
+
+/* Third fullscreen view: a centered "now playing poster". Cover on top, then
+the title, artist and progress bar, and a small window of lyrics below it
+with the current line in the middle. Whatever doesn't fit is dropped: the
+cover goes first, then the lyric window shrinks. */
+fn draw_lyrics_stage(f: &mut Frame, app: &mut App, area: Rect) {
+    if area.is_empty() {
+        return;
+    }
+    let Some(track) = app
+        .now_track()
+        .filter(|_| app.play_state != PlayState::Stopped)
+        .cloned()
+    else {
+        // draw_lyrics prints the "Nothing playing" notice
+        draw_lyrics(f, app, area, LyricsLayout::Stage);
+        return;
+    };
+
+    // title, artist, gap, bar, times, rule
+    const TEXT_ROWS: u16 = 6;
+    let col_w = area.width.saturating_sub(6).clamp(1, 60);
+    let lyric_h = area.height.saturating_sub(TEXT_ROWS).min(5);
+    // one more row for the gap under the cover; cells are twice as tall as
+    // wide, so a square cover is at most col_w / 2 rows
+    let room = area.height.saturating_sub(TEXT_ROWS + lyric_h + 1);
+    let art_h = room.min(col_w / 2).min(16);
+    let art_h = if art_h >= 4 { art_h } else { 0 };
+    let gap = u16::from(art_h > 0);
+    let total = (art_h + gap + TEXT_ROWS + lyric_h).min(area.height);
+    let col = Rect::new(
+        area.x + (area.width - col_w) / 2,
+        area.y + (area.height - total) / 2,
+        col_w,
+        total,
+    );
+    let [art, _, title_row, artist_row, _, bar_row, time_row, rule_row, lyric_area] =
+        Layout::vertical([
+            Constraint::Length(art_h),
+            Constraint::Length(gap),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(lyric_h),
+        ])
+        .areas(col);
+
+    // the cover and the progress bar share a width, narrower than the lyrics
+    let info_w = (art_h * 2).max(30).min(col_w);
+    let info_x = col.x + (col_w - info_w) / 2;
+    let narrow = |r: Rect| Rect::new(info_x, r.y, info_w, r.height);
+
+    draw_cover_art(f, app, &track.id, narrow(art), col);
+
+    // title, centered, with the heart just after it
+    let title = truncate_cells(&track.title, (title_row.width as usize).saturating_sub(4));
+    let title_w = title.chars().count() as u16;
+    f.render_widget(
+        Paragraph::new(Line::styled(title, Style::new().fg(Color::White).bold()))
+            .alignment(Alignment::Center),
+        title_row,
+    );
+    if title_row.width >= 16 {
+        let heart_x = title_row.x + (title_row.width - title_w) / 2 + title_w + 2;
+        if heart_x < title_row.right() {
+            let heart = if app.store.is_liked(&track.id) {
+                Span::styled(HEART, liked_style())
+            } else {
+                Span::styled("♡", Style::new().fg(Color::Gray))
+            };
+            f.render_widget(
+                Paragraph::new(Line::from(heart)),
+                Rect::new(heart_x, title_row.y, 1, 1),
+            );
+        }
+    }
+
+    // artist in the accent color, album dimmed
+    let width = artist_row.width as usize;
+    let artists = truncate_cells(&track.artist_names().join(", "), width);
+    let left = width.saturating_sub(artists.chars().count());
+    let mut by_line = vec![Span::styled(artists, Style::new().fg(app.accent))];
+    if let Some(album) = track.album.as_deref().filter(|a| !a.is_empty()) {
+        if left > 4 {
+            by_line.push(Span::styled(
+                truncate_cells(&format!(" · {album}"), left),
+                dim(),
+            ));
+        }
+    }
+    f.render_widget(
+        Paragraph::new(Line::from(by_line)).alignment(Alignment::Center),
+        artist_row,
+    );
+
+    draw_progress(f, app, &track, narrow(bar_row), narrow(time_row));
+
+    if lyric_h > 0 {
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("─── ", dim()),
+                Span::styled("♪", Style::new().fg(app.accent)),
+                Span::styled(" ───", dim()),
+            ]))
+            .alignment(Alignment::Center),
+            rule_row,
+        );
+    }
+    draw_lyrics(f, app, lyric_area, LyricsLayout::Stage);
+}
+
+/* Fourth fullscreen view: a wide "now playing card". The cover sits on the
+left; on the right are the playback state, the title, artist, album, a
+divider, a small window of lyrics and the progress bar. When the window is too small for that (or
+nothing is playing) it falls back to the stage view. */
+fn draw_lyrics_card(f: &mut Frame, app: &mut App, area: Rect) {
+    let avail_w = area.width.saturating_sub(4).min(110);
+    // cells are twice as tall as wide, so a square cover is 2 * rows wide;
+    // keep at least 32 columns for the text next to it
+    let rows = area
+        .height
+        .saturating_sub(2)
+        .min(18)
+        .min(avail_w.saturating_sub(3 + 32) / 2);
+    let track = app
+        .now_track()
+        .filter(|_| app.play_state != PlayState::Stopped)
+        .cloned();
+    let Some(track) = track.filter(|_| rows >= 12) else {
+        draw_lyrics_stage(f, app, area);
+        return;
+    };
+
+    let text_w = (avail_w - rows * 2 - 3).min(60);
+    let card_w = rows * 2 + 3 + text_w;
+    let card = Rect::new(
+        area.x + (area.width - card_w) / 2,
+        area.y + (area.height - rows) / 2,
+        card_w,
+        rows,
+    );
+    let [art, _, info] = Layout::horizontal([
+        Constraint::Length(rows * 2),
+        Constraint::Length(3),
+        Constraint::Length(text_w),
+    ])
+    .areas(card);
+    draw_cover_art(f, app, &track.id, art, art);
+
+    let [state_row, _, title_row, artist_row, album_row, rule_row, lyrics, _, bar_row, time_row] =
+        Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .areas(info);
+
+    // what the player is doing, with the same glyphs as the player bar
+    let (marker, word, marker_style) = match app.play_state {
+        PlayState::Paused => ("⏸", "PAUSED", Style::new().fg(Color::Yellow)),
+        PlayState::Loading => ("…", "LOADING", dim()),
+        _ => ("▶", "PLAYING", Style::new().fg(app.accent)),
+    };
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(marker, marker_style),
+            Span::styled(format!("  {word}"), dim()),
+        ])),
+        state_row,
+    );
+
+    // title on the left, heart on the right edge
+    let [title_area, heart_area] =
+        Layout::horizontal([Constraint::Min(1), Constraint::Length(2)]).areas(title_row);
+    f.render_widget(
+        Paragraph::new(Line::styled(
+            truncate_cells(&track.title, title_area.width as usize),
+            Style::new().fg(Color::White).bold(),
+        )),
+        title_area,
+    );
+    let heart = if app.store.is_liked(&track.id) {
+        Span::styled(HEART, liked_style())
+    } else {
+        Span::styled("♡", Style::new().fg(Color::Gray))
+    };
+    f.render_widget(
+        Paragraph::new(Line::from(heart)).alignment(Alignment::Right),
+        heart_area,
+    );
+
+    f.render_widget(
+        Paragraph::new(Line::styled(
+            truncate_cells(&track.artist_names().join(", "), artist_row.width as usize),
+            Style::new().fg(Color::Gray),
+        )),
+        artist_row,
+    );
+    if let Some(album) = track.album.as_deref().filter(|a| !a.is_empty()) {
+        f.render_widget(
+            Paragraph::new(Line::styled(
+                truncate_cells(album, album_row.width as usize),
+                dim().italic(),
+            )),
+            album_row,
+        );
+    }
+
+    // divider: a short accent stub on a dim line
+    let stub = 6.min(rule_row.width as usize);
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("━".repeat(stub), Style::new().fg(app.accent)),
+            Span::styled(
+                "─".repeat((rule_row.width as usize).saturating_sub(stub)),
+                dim(),
+            ),
+        ])),
+        rule_row,
+    );
+
+    draw_lyrics(f, app, lyrics, LyricsLayout::Card);
+    draw_progress(f, app, &track, bar_row, time_row);
 }
 
 /* Average color of one cell in a gw x gh grid laid over the image. */
@@ -970,6 +1250,22 @@ fn thin_bar(width: usize, ratio: f64, accent: Color) -> Line<'static> {
     Line::from(spans)
 }
 
+fn detach_sixel(f: &mut Frame, area: Rect) -> Option<SixelImage> {
+    let buf = f.buffer_mut();
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            let cell = &mut buf[(x, y)];
+            if cell.symbol().contains('\x1b') {
+                let data = cell.symbol().to_owned();
+                cell.set_symbol(" ");
+                cell.set_skip(true);
+                return Some(SixelImage { x, y, data });
+            }
+        }
+    }
+    None
+}
+
 /* Draws the cover into `art`. If there's nothing to show yet, prints a short
 message across the whole `column` instead, so it doesn't wrap in the
 narrow art box. */
@@ -989,6 +1285,13 @@ fn draw_cover_art(f: &mut Frame, app: &mut App, track_id: &str, art: Rect, colum
             fit.height.min(art.height),
         );
         f.render_stateful_widget(StatefulImage::default(), image_area, cover);
+        let is_sixel = app
+            .image_picker
+            .as_ref()
+            .is_some_and(|picker| picker.protocol_type() == ProtocolType::Sixel);
+        if is_sixel {
+            app.sixel = detach_sixel(f, image_area);
+        }
         return;
     }
     if let Some(thumb) = app.cover_thumb.as_ref().filter(|_| fresh) {
@@ -1012,8 +1315,8 @@ fn draw_cover_art(f: &mut Frame, app: &mut App, track_id: &str, art: Rect, colum
     );
 }
 
-/* Title (with the star and menu glyphs on the right) and "artist — album". */
-fn draw_track_text(f: &mut Frame, track: &Track, title_row: Rect, artist_row: Rect) {
+/* Title (with the heart and menu glyphs on the right) and "artist — album". */
+fn draw_track_text(f: &mut Frame, track: &Track, liked: bool, title_row: Rect, artist_row: Rect) {
     // skip the glyphs when there's barely any room
     let side = if title_row.width >= 16 { 6 } else { 0 };
     let [title_area, side_area] =
@@ -1026,9 +1329,17 @@ fn draw_track_text(f: &mut Frame, track: &Track, title_row: Rect, artist_row: Re
         title_area,
     );
     if side > 0 {
+        let heart = if liked {
+            Span::styled(HEART, liked_style())
+        } else {
+            Span::styled("♡", Style::new().fg(Color::Gray))
+        };
         f.render_widget(
-            Paragraph::new(Line::styled("☆  ···", Style::new().fg(Color::Gray)))
-                .alignment(Alignment::Right),
+            Paragraph::new(Line::from(vec![
+                heart,
+                Span::styled("  ···", Style::new().fg(Color::Gray)),
+            ]))
+            .alignment(Alignment::Right),
             side_area,
         );
     }
@@ -1149,8 +1460,9 @@ fn draw_cover_stack(f: &mut Frame, app: &mut App, area: Rect, large: bool) {
     ])
     .areas(stack);
 
+    let liked = app.store.is_liked(&track.id);
     draw_cover_art(f, app, &track.id, art, area);
-    draw_track_text(f, &track, title_row, artist_row);
+    draw_track_text(f, &track, liked, title_row, artist_row);
     draw_progress(f, app, &track, bar_row, time_row);
 }
 
@@ -1256,7 +1568,10 @@ fn lyric_rows(
 
 fn draw_lyrics(f: &mut Frame, app: &mut App, area: Rect, layout: LyricsLayout) {
     let full = layout != LyricsLayout::Panel;
-    let inner = if layout == LyricsLayout::Cover {
+    let inner = if matches!(
+        layout,
+        LyricsLayout::Cover | LyricsLayout::Stage | LyricsLayout::Card
+    ) {
         area
     } else if full {
         let w = area.width.saturating_sub(4).min(76);
@@ -1323,8 +1638,11 @@ fn draw_lyrics(f: &mut Frame, app: &mut App, area: Rect, layout: LyricsLayout) {
         lyrics,
         app.position,
         inner.width as usize,
-        full,
-        layout == LyricsLayout::Cover,
+        matches!(layout, LyricsLayout::Full | LyricsLayout::Cover),
+        matches!(
+            layout,
+            LyricsLayout::Cover | LyricsLayout::Stage | LyricsLayout::Card
+        ),
         app.accent,
     );
     let height = inner.height as usize;
@@ -1337,7 +1655,7 @@ fn draw_lyrics(f: &mut Frame, app: &mut App, area: Rect, layout: LyricsLayout) {
     .min(max_start);
     app.lyrics_scroll = start;
     let visible: Vec<Line> = rows.into_iter().skip(start).take(height).collect();
-    let align = if layout == LyricsLayout::Full {
+    let align = if matches!(layout, LyricsLayout::Full | LyricsLayout::Stage) {
         Alignment::Center
     } else {
         Alignment::Left
@@ -1481,6 +1799,8 @@ const CMD_INFO: &[(&str, &str)] = &[
     ("recent", "show recently played songs"),
     ("mostplayed", "show songs ordered by play count"),
     ("volume", "set volume  ·  50 | +5 | -5"),
+    ("speed", "playback speed  ·  1.25 | +0.25 | reset"),
+    ("sleep", "stop playback later  ·  30 | song | off"),
     ("seek", "seek  ·  90 | 1:30 | +10 | -10"),
     ("shuffle", "toggle shuffle"),
     ("repeat", "repeat  ·  off | all | one"),
@@ -1493,7 +1813,10 @@ const CMD_INFO: &[(&str, &str)] = &[
     ("load", "load a playlist into the queue"),
     ("append", "append a playlist to the queue"),
     ("delpl", "delete a playlist"),
+    ("rename", "rename a playlist"),
     ("addto", "add the selected track to a playlist"),
+    ("like", "add the selected song to Liked Songs"),
+    ("unlike", "remove the selected song from Liked Songs"),
     ("import", "import a YouTube / YT Music playlist URL"),
     ("artist", "songs by the selected artist"),
     ("similar", "radio: songs similar to the selected one"),
@@ -1852,7 +2175,7 @@ const HELP_PLAY: HelpEntries = &[
     ("s  r", "toggle shuffle / cycle repeat"),
     (
         "L  F",
-        "lyrics panel / cycle fullscreen lyrics, cover, cover + lyrics (Esc closes)",
+        "lyrics panel / cycle fullscreen lyrics, cover, stage and card views (Esc closes)",
     ),
     (
         "ga  or  :artist",
@@ -1880,6 +2203,12 @@ const HELP_LIBRARY: HelpEntries = &[
         "remove from queue / delete playlist / delete track in a playlist",
     ),
     ("J K", "move queue or playlist item down / up"),
+    ("LIKED SONGS", "#"),
+    (
+        "f  or  :like",
+        "like the highlighted (or playing) song; f again unlikes it. Liked songs get a ♥ and live in the Liked Songs playlist",
+    ),
+    (":unlike", "remove the highlighted (or playing) song from Liked Songs"),
     ("PLAYLISTS", "#"),
     ("→ or l", "open the highlighted playlist"),
     ("← h Esc Backspace", "back to the playlist list"),
@@ -1908,7 +2237,7 @@ const HELP_MENU: HelpEntries = &[
         "p n a g s b l",
         "play · next · queue · artist · similar · album · playlist",
     ),
-    ("x i", "remove · song info"),
+    ("f x i", "like · remove · song info"),
     ("Esc  q  G", "close (Esc goes back from a sub-menu)"),
 ];
 
@@ -1923,6 +2252,11 @@ const HELP_CMDS: HelpEntries = &[
     (":next  :prev", "skip"),
     (":seek 90 | 1:30 | +10", "absolute or relative seek"),
     (":vol 50 | +5", "set or change the volume"),
+    (":speed 1.25 | +0.25 | reset", "playback speed, 0.25 to 4"),
+    (
+        ":sleep 30 | song | off",
+        "stop after 30 minutes or after this song; off cancels",
+    ),
     (":shuffle  :repeat [m]", "modes: off, all or one"),
     (":add [N]  :addall", "queue a result / all results"),
     (
@@ -1945,6 +2279,10 @@ const HELP_CMDS: HelpEntries = &[
         "append a playlist to the queue / delete it",
     ),
     (":addto n", "add the selected track to playlist n"),
+    (
+        ":like  :unlike",
+        "add / remove the selected song in Liked Songs",
+    ),
     (":import URL", "load a YouTube / YT Music playlist"),
     (
         ":link URL [name]",
@@ -2341,7 +2679,7 @@ mod tests {
         assert!(!text(&term).contains("Cover art unavailable"));
         app.cover_thumb = None;
 
-        let mut picker = ratatui_image::picker::Picker::from_fontsize((10, 20));
+        let mut picker = ratatui_image::picker::Picker::halfblocks();
         picker.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
         app.set_image_picker(picker);
         app.on_event(crate::app::AppEvent::Cover {
@@ -2370,7 +2708,15 @@ mod tests {
         assert!(title_x < lyric_x && artist_x < lyric_x && artist_y > title_y);
         assert!(time_x < lyric_x && time_y > artist_y);
         assert!(text(&term).contains("0:27") && text(&term).contains("-1:03"));
-        assert!(text(&term).contains("☆"));
+        // the glyph next to the title is an empty heart until the song is liked
+        assert!(text(&term).contains("♡"));
+        let playing = app.now_track().cloned().unwrap();
+        app.store.set_liked(&playing, true);
+        term.draw(|f| draw(f, app)).unwrap();
+        assert!(text(&term).contains(HEART) && !text(&term).contains("♡"));
+        app.store.set_liked(&playing, false);
+        app.store.playlists.remove(LIKED_SONGS);
+        term.draw(|f| draw(f, app)).unwrap();
         assert!(!text(&term).contains("Now Playing"));
         assert!(!text(&term).contains("🔈") && !text(&term).contains("⏸"));
 
@@ -2400,6 +2746,43 @@ mod tests {
             small.draw(|f| draw(f, app)).unwrap();
         }
 
+        // The third `F` opens the stage view: centered cover, details and a
+        // small lyric window, with no bottom player bar.
+        press(app, KeyCode::Char('F'));
+        assert!(app.mode == Mode::LyricsStage);
+        let mut stage = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        stage.draw(|f| draw(f, app)).unwrap();
+        assert!(text(&stage).contains("Cover Song"));
+        assert!(text(&stage).contains("First Artist, Second Artist"));
+        assert!(text(&stage).contains("0:27") && text(&stage).contains("-1:03"));
+        assert!(text(&stage).contains("Verse"));
+        assert!(text(&stage).contains("Cover art unavailable"));
+        assert!(!text(&stage).contains("Now Playing"));
+        assert!(!text(&stage).contains("·  Stage"));
+        for (width, height) in [(80, 24), (50, 20), (40, 10)] {
+            let mut small = Terminal::new(TestBackend::new(width, height)).unwrap();
+            small.draw(|f| draw(f, app)).unwrap();
+        }
+
+        // The fourth `F` opens the card view: cover on the left, playback
+        // state, details and a small lyric window on the right.
+        press(app, KeyCode::Char('F'));
+        assert!(app.mode == Mode::LyricsCard);
+        let mut card = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        card.draw(|f| draw(f, app)).unwrap();
+        assert!(text(&card).contains("PLAYING") || text(&card).contains("PAUSED"));
+        assert!(text(&card).contains("Cover Song"));
+        assert!(text(&card).contains("First Artist, Second Artist"));
+        assert!(text(&card).contains("0:27") && text(&card).contains("-1:03"));
+        assert!(text(&card).contains("Verse"));
+        assert!(text(&card).contains("Cover art unavailable"));
+        assert!(!text(&card).contains("·  Card"));
+        // too small for the card, so it falls back to the stage view
+        for (width, height) in [(80, 24), (50, 20), (40, 10)] {
+            let mut small = Terminal::new(TestBackend::new(width, height)).unwrap();
+            small.draw(|f| draw(f, app)).unwrap();
+        }
+
         press(app, KeyCode::Char('F'));
         assert!(app.mode == Mode::Normal);
         press(app, KeyCode::Char('F'));
@@ -2423,6 +2806,49 @@ mod tests {
         press(app, KeyCode::Char('F'));
         press(app, KeyCode::Esc);
         assert!(app.mode == Mode::Normal);
+    }
+
+    #[test]
+    fn liked_songs_show_hearts() {
+        let dir = std::env::temp_dir().join(format!("drift-ui-likes-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("DRIFT_CONFIG_DIR", &dir);
+        std::env::set_var("DRIFT_STATE_DIR", &dir);
+
+        let (tx, _rx) = mpsc::channel();
+        let mut app = App::new(tx);
+        app.store.playlists.clear();
+        let t = |id: &str, title: &str| Track {
+            id: id.into(),
+            title: title.into(),
+            artist: "Someone".into(),
+            artists: Vec::new(),
+            album: None,
+            duration: Some(90),
+        };
+        app.results = vec![
+            t("aaaaaaaaaaa", "Loved Song"),
+            t("bbbbbbbbbbb", "Plain Song"),
+        ];
+        app.store.set_liked(&app.results[0], true);
+        app.store.playlists.insert("Ambient".into(), Vec::new());
+
+        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let s = text(&term);
+        assert!(s.contains("Loved Song") && s.contains("Plain Song"));
+        assert_eq!(s.matches(HEART).count(), 1);
+
+        // the Playlists tab lists Liked Songs first, with a heart
+        app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let s = text(&term);
+        let liked_row = s.find("Liked Songs").unwrap();
+        assert!(liked_row < s.find("Ambient").unwrap());
+        assert!(s.matches(HEART).count() >= 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

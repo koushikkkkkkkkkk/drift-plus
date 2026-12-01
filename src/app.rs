@@ -1,4 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -6,7 +8,7 @@ use anyhow::Result;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::widgets::TableState;
 
-use crate::command::{self, Amount, Command, DownloadTarget, COMMAND_NAMES};
+use crate::command::{self, Amount, Command, DownloadTarget, SleepArg, COMMAND_NAMES};
 use crate::config::{self, Audio, Config};
 use crate::cover;
 use crate::discord::Discord;
@@ -14,11 +16,12 @@ use crate::download;
 use crate::history::History;
 use crate::keys::{Action, Key, Keymap, Lookup};
 use crate::lyrics::{self, Lyrics};
-use crate::model::{split_artists, Collection, RepeatMode, Track};
+use crate::model::{Collection, RepeatMode, Track};
 use crate::mpris::{Cmd, Mpris};
 use crate::player::{self, Player, PlayerEvent};
+use crate::scrobble::Scrobbler;
 use crate::session::Session;
-use crate::store::Store;
+use crate::store::{Store, LIKED_SONGS};
 use crate::sync::{self, Links};
 use crate::ytmusic::{self, Kind, Page};
 use ratatui_image::picker::Picker;
@@ -26,6 +29,8 @@ use ratatui_image::protocol::StatefulProtocol;
 
 pub enum AppEvent {
     Player(u64, PlayerEvent),
+    /// a message from a scrobbling worker thread worth showing
+    Scrobble(String),
     Results {
         id: u64,
         title: String,
@@ -67,7 +72,7 @@ pub enum AppEvent {
     },
     Stream {
         id: String,
-        result: Result<String, String>,
+        result: Result<player::Stream, String>,
     },
     Autoplay {
         seed: String,
@@ -95,6 +100,20 @@ const HOVER_DWELL: Duration = Duration::from_millis(900);
 const FIRST_PAGE: usize = 20;
 const NEXT_PAGE: usize = 10;
 const LOAD_AHEAD: usize = 3;
+
+pub struct SixelImage {
+    pub x: u16,
+    pub y: u16,
+    pub data: String,
+}
+
+impl SixelImage {
+    pub fn fingerprint(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (self.x, self.y, &self.data).hash(&mut hasher);
+        hasher.finish()
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum View {
@@ -140,16 +159,18 @@ pub enum Mode {
     /* fullscreen cover art on its own */
     Artwork,
     LyricsArtwork,
+    LyricsStage,
+    LyricsCard,
 }
 
 impl Mode {
     pub fn is_lyrics(self) -> bool {
-        matches!(self, Self::Lyrics | Self::Artwork | Self::LyricsArtwork)
+        matches!(self, Self::Lyrics | Self::Artwork | Self::LyricsArtwork | Self::LyricsStage | Self::LyricsCard)
     }
 
     /* views that show the cover and hide the bottom player bar */
     pub fn has_cover(self) -> bool {
-        matches!(self, Self::Artwork | Self::LyricsArtwork)
+        matches!(self, Self::Artwork | Self::LyricsArtwork | Self::LyricsStage | Self::LyricsCard)
     }
 
     /* F cycles: lyrics -> cover art -> cover art and lyrics -> player */
@@ -157,7 +178,9 @@ impl Mode {
         match self {
             Self::Lyrics => Self::Artwork,
             Self::Artwork => Self::LyricsArtwork,
-            Self::LyricsArtwork => Self::Normal,
+            Self::LyricsArtwork => Self::LyricsStage,
+            Self::LyricsStage => Self::LyricsCard,
+            Self::LyricsCard => Self::Normal,
             _ => Self::Lyrics,
         }
     }
@@ -185,6 +208,12 @@ impl SearchKind {
         let i = Self::ALL.iter().position(|kind| *kind == self).unwrap_or(0) as isize;
         Self::ALL[(i + delta).rem_euclid(Self::ALL.len() as isize) as usize]
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sleep {
+    At(Instant),
+    AfterSong,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -224,6 +253,7 @@ pub enum MenuAction {
     SaveAlbum,
     SaveResults,
     PlaylistMenu,
+    Like,
     PickPlaylist(String),
     NewPlaylist,
     Remove,
@@ -237,6 +267,7 @@ pub enum MenuAction {
     OpenPlaylist,
     AppendPlaylist,
     DeletePlaylist,
+    RenamePlaylist,
 }
 
 #[derive(Clone)]
@@ -306,6 +337,7 @@ pub struct App {
     pub lyrics_scroll: usize,
     pub lyrics_id: Option<String>,
     pub cover: Option<StatefulProtocol>,
+    pub sixel: Option<SixelImage>,
     /* Small cover for terminals without image support, drawn with half blocks. */
     pub cover_thumb: Option<image::RgbImage>,
     pub image_picker: Option<Picker>,
@@ -320,6 +352,8 @@ pub struct App {
     pub position: f64,
     pub duration: f64,
     pub volume: u8,
+    pub speed: f64,
+    pub sleep: Option<Sleep>,
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub accent: ratatui::style::Color,
@@ -331,7 +365,7 @@ pub struct App {
     fetching: Option<String>,
     resolving: HashSet<String>,
     /* stream links looked up ahead of time: id -> (url, when) */
-    streams: HashMap<String, (String, Instant)>,
+    streams: HashMap<String, (player::Stream, Instant)>,
     /* the song now loading came from `streams` and may have expired */
     stream_cached: bool,
     prewarm: bool,
@@ -357,6 +391,7 @@ pub struct App {
     similar_load: Option<u64>,
     mpris: Option<Mpris>,
     discord: Option<Discord>,
+    scrobbler: Option<Scrobbler>,
     owns_session: bool,
     keymap: Keymap,
     seek_step: f64,
@@ -402,6 +437,12 @@ impl App {
         };
         let discord = Discord::new(&cfg.discord.client_id);
         let owns_session = Session::claim();
+        let scrobbler = {
+            let t = tx.clone();
+            Scrobbler::new(&cfg, owns_session, move |msg| {
+                let _ = t.send(AppEvent::Scrobble(msg));
+            })
+        };
         let mut app = App {
             view: View::Results,
             mode: Mode::Normal,
@@ -439,6 +480,7 @@ impl App {
             lyrics_scroll: 0,
             lyrics_id: None,
             cover: None,
+            sixel: None,
             cover_thumb: None,
             image_picker: None,
             cover_id: None,
@@ -452,6 +494,8 @@ impl App {
             position: 0.0,
             duration: 0.0,
             volume: p.volume,
+            speed: 1.0,
+            sleep: None,
             shuffle: p.shuffle,
             repeat: p.repeat,
             accent: cfg.ui.accent,
@@ -487,6 +531,7 @@ impl App {
             similar_load: None,
             mpris,
             discord,
+            scrobbler,
             owns_session,
             seek_step: p.seek_step,
             volume_step: p.volume_step,
@@ -544,6 +589,8 @@ impl App {
         self.player = None;
         self.mpris = None;
         self.discord = None;
+        /* dropping it gives the worker a moment to send what is still queued */
+        self.scrobbler = None;
     }
 
     fn save_session(&mut self, force: bool) -> Result<()> {
@@ -599,6 +646,8 @@ impl App {
                 self.start_sync(false);
             }
         }
+        self.sync_scrobbler();
+        self.check_sleep();
         /* open the picker once nothing else is being typed, so keys aren't hijacked */
         if self.mode == Mode::Normal && !self.picks.is_empty() {
             self.mode = Mode::CollectionPick;
@@ -692,7 +741,7 @@ impl App {
     }
 
     pub fn playlist_name(&self, i: usize) -> Option<String> {
-        self.store.playlists.keys().nth(i).cloned()
+        self.store.names().get(i).map(|name| name.to_string())
     }
 
     pub fn now_track(&self) -> Option<&Track> {
@@ -700,6 +749,10 @@ impl App {
             return self.result_cursor.and_then(|i| self.radio.get(i));
         }
         self.current.and_then(|i| self.queue.get(i))
+    }
+
+    pub fn screen_key(&self) -> (Mode, View, bool) {
+        (self.mode, self.view, self.lyrics_panel)
     }
 
     pub fn set_image_picker(&mut self, picker: Picker) {
@@ -724,7 +777,9 @@ impl App {
             Mode::ConfirmDelete => self.key_confirm_delete(key),
             Mode::Menu => self.key_menu(key),
             Mode::Info => self.key_info(key),
-            Mode::Lyrics | Mode::Artwork | Mode::LyricsArtwork => self.key_lyrics(key),
+            Mode::Artwork | Mode::Lyrics | Mode::LyricsArtwork | Mode::LyricsStage | Mode::LyricsCard => {
+                self.key_lyrics(key)
+            }
             Mode::Normal => self.key_normal(key),
         }
     }
@@ -831,6 +886,10 @@ impl App {
             Action::GoSimilar => self.go_similar(),
             Action::GoAlbum => self.go_album(),
             Action::SaveAlbum => self.save_album(None),
+            Action::Like => {
+                let track = self.target_track();
+                self.set_like(track, None);
+            }
             Action::Download => self.download(DownloadTarget::Current),
             Action::DownloadSelected => self.download(DownloadTarget::Selected),
             Action::DownloadAll => self.download(DownloadTarget::All),
@@ -942,6 +1001,11 @@ impl App {
                 MenuAction::AppendPlaylist,
             ));
             items.push(menu_item(
+                'r',
+                "Rename playlist",
+                MenuAction::RenamePlaylist,
+            ));
+            items.push(menu_item(
                 'x',
                 "Delete playlist…",
                 MenuAction::DeletePlaylist,
@@ -969,6 +1033,12 @@ impl App {
                 ));
             }
             items.push(menu_item('l', "Add to playlist…", MenuAction::PlaylistMenu));
+            let like = if self.store.is_liked(&track.id) {
+                "Unlike"
+            } else {
+                "Like"
+            };
+            items.push(menu_item('f', like, MenuAction::Like));
             if in_queue {
                 items.push(menu_item('x', "Remove from queue", MenuAction::Remove));
             } else if self.in_playlist() {
@@ -1025,10 +1095,11 @@ impl App {
         let track = self.menu_track.clone();
         let mut items: Vec<MenuItem> = self
             .store
-            .playlists
-            .iter()
+            .names()
+            .into_iter()
             .enumerate()
-            .map(|(i, (name, list))| {
+            .map(|(i, name)| {
+                let list = &self.store.playlists[name];
                 let has = track
                     .as_ref()
                     .is_some_and(|t| list.iter().any(|x| x.id == t.id));
@@ -1038,13 +1109,13 @@ impl App {
                     } else {
                         NO_KEY
                     },
-                    label: name.clone(),
+                    label: name.to_string(),
                     detail: if has {
                         "✓ already in it".to_string()
                     } else {
                         format!("{} songs", list.len())
                     },
-                    action: MenuAction::PickPlaylist(name.clone()),
+                    action: MenuAction::PickPlaylist(name.to_string()),
                 }
             })
             .collect();
@@ -1134,9 +1205,16 @@ impl App {
             }
             MenuAction::SaveResults => self.prefill_command("saveresults "),
             MenuAction::PlaylistMenu => {}
+            MenuAction::Like => self.set_like(track, None),
             MenuAction::PickPlaylist(name) => self.add_to_playlist(&name),
             MenuAction::NewPlaylist => self.prefill_command("addto "),
             MenuAction::Remove | MenuAction::DeletePlaylist => self.delete_selected(),
+            MenuAction::RenamePlaylist => {
+                let Some(name) = self.playlist_name(self.selected()) else {
+                    return;
+                };
+                self.prefill_command(&format!("rename \"{name}\" "));
+            }
             MenuAction::Info => {
                 if let Some(t) = track {
                     self.info_track = Some(t);
@@ -1206,6 +1284,10 @@ impl App {
             KeyCode::Esc | KeyCode::Char('q' | 'L') => self.mode = Mode::Normal,
             KeyCode::Char('F') => self.mode = self.mode.next_fullscreen(),
             KeyCode::Char('D') => self.download(DownloadTarget::Current),
+            KeyCode::Char('f') => {
+                let track = self.now_track().cloned();
+                self.set_like(track, None);
+            }
             KeyCode::Char('j') | KeyCode::Down => self.lyrics_scroll = scroll.saturating_add(1),
             KeyCode::Char('k') | KeyCode::Up => self.lyrics_scroll = scroll.saturating_sub(1),
             KeyCode::Char(' ') => self.toggle_pause(),
@@ -1549,6 +1631,8 @@ impl App {
             Command::ShowRecent => self.set_view(View::RecentlyPlayed),
             Command::ShowMostPlayed => self.set_view(View::MostPlayed),
             Command::Volume(a) => self.set_volume(a),
+            Command::Speed(a) => self.set_speed(a),
+            Command::Sleep(a) => self.set_sleep(a),
             Command::Seek(a) => self.seek(a),
             Command::Shuffle => self.toggle_shuffle(),
             Command::Repeat(m) => {
@@ -1571,7 +1655,15 @@ impl App {
                 Some(n) => self.delete_playlist(&n),
                 None => self.error(format!("no playlist named '{name}'")),
             },
+            Command::RenamePlaylist(name, new_name) => match self.store.resolve(&name) {
+                Some(n) => self.rename_playlist(&n, &new_name),
+                None => self.error(format!("no playlist named '{name}'")),
+            },
             Command::AddTo(name) => self.add_to_playlist(&name),
+            Command::Like(liked) => {
+                let track = self.target_track();
+                self.set_like(track, Some(liked));
+            }
             Command::Import(url) => self.start_import(url),
             Command::Artist => self.go_to_artist(),
             Command::Similar => self.go_similar(),
@@ -1598,7 +1690,8 @@ impl App {
         }
     }
 
-    fn artist_target(&self) -> Option<Track> {
+    /// The highlighted song, or the playing one when nothing is highlighted.
+    fn target_track(&self) -> Option<Track> {
         let sel = self.selected();
         let history_tracks = (self.view == View::RecentlyPlayed || self.view == View::MostPlayed)
             .then(|| self.history_tracks(self.view == View::MostPlayed));
@@ -1619,7 +1712,7 @@ impl App {
     }
 
     fn go_to_artist(&mut self) {
-        let Some(track) = self.artist_target() else {
+        let Some(track) = self.target_track() else {
             return self.error("No song selected");
         };
         let names = track.artist_names();
@@ -1701,7 +1794,7 @@ impl App {
     }
 
     fn go_album(&mut self) {
-        let Some(track) = self.artist_target() else {
+        let Some(track) = self.target_track() else {
             return self.error("No song selected");
         };
         let Some(album) = track.album.clone() else {
@@ -1730,7 +1823,7 @@ impl App {
             return self.save_results_as_playlist(name);
         }
 
-        if let Some(track) = self.artist_target() {
+        if let Some(track) = self.target_track() {
             if let Some(album) = track.album.clone() {
                 let target_name = name.unwrap_or(album);
                 return self.save_album_background(track, target_name);
@@ -1745,13 +1838,10 @@ impl App {
     }
 
     fn save_album_background(&mut self, track: Track, target_name: String) {
+        let artist = track.artist_names().into_iter().next().unwrap_or_default();
         let Some(album) = track.album else {
             return self.error("No album known for this song");
         };
-        let artist = split_artists(&track.artist)
-            .into_iter()
-            .next()
-            .unwrap_or_default();
         self.busy = Some(format!("Saving album \u{201c}{album}\u{201d}"));
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -1907,8 +1997,14 @@ impl App {
         }
     }
 
+    fn sync_scrobbler(&mut self) {
+        if let Some(s) = self.scrobbler.as_mut() {
+            s.tick(self.play_state, self.position, self.duration);
+        }
+    }
+
     fn go_similar(&mut self) {
-        let Some(track) = self.artist_target() else {
+        let Some(track) = self.target_track() else {
             return self.error("No song selected");
         };
         let busy = format!("Finding songs like \u{201c}{}\u{201d}", track.title);
@@ -1950,6 +2046,7 @@ impl App {
 
     pub fn on_event(&mut self, ev: AppEvent) {
         match ev {
+            AppEvent::Scrobble(msg) => self.error(msg),
             AppEvent::Results { id, title, result } => {
                 if id != self.search_id {
                     return;
@@ -2150,6 +2247,12 @@ impl App {
                 let _ = tx.send(AppEvent::Player(generation, ev));
             })?;
             self.player = Some(p);
+            if self.speed != 1.0 {
+                let speed = self.speed;
+                if let Some(p) = self.player.as_mut() {
+                    let _ = p.set_speed(speed);
+                }
+            }
         }
         Ok(self.player.as_mut().expect("player was just created"))
     }
@@ -2209,7 +2312,12 @@ impl App {
             }
             PlayerEvent::EndOfFile => {
                 if self.play_state != PlayState::Stopped {
-                    self.advance(true);
+                    if self.sleep == Some(Sleep::AfterSong) {
+                        self.stop_playback();
+                        self.info("Sleep timer: playback stopped");
+                    } else {
+                        self.advance(true);
+                    }
                 }
             }
             PlayerEvent::LoadError(msg) => {
@@ -2217,6 +2325,7 @@ impl App {
                 if std::mem::take(&mut self.stream_cached) {
                     if let Some(id) = self.now_track().map(|t| t.id.clone()) {
                         self.streams.remove(&id);
+                        player::invalidate_stream(&id);
                         self.want = Some(id.clone());
                         self.play_state = PlayState::Loading;
                         self.resolve_stream(&id);
@@ -2253,6 +2362,9 @@ impl App {
         if let Err(e) = self.history_data.save() {
             self.error(format!("Could not save history: {e:#}"));
         }
+        if let Some(s) = self.scrobbler.as_mut() {
+            s.start(&track);
+        }
     }
 
     fn fetch_audio(&mut self, id: &str) {
@@ -2273,6 +2385,8 @@ impl App {
         self.want = Some(id.to_string());
         self.autoplay_seed = None;
         self.stream_cached = false;
+        /* boot mpv while the stream URL resolves */
+        let _ = self.ensure_player();
         match player::cached_audio(id) {
             Some(path) => self.on_audio(id.to_string(), Ok(path)),
             None if self.audio.should_download(duration) => self.fetch_audio(id),
@@ -2287,14 +2401,14 @@ impl App {
         }
     }
 
-    fn fresh_stream(&self, id: &str) -> Option<String> {
+    fn fresh_stream(&self, id: &str) -> Option<player::Stream> {
         self.streams
             .get(id)
             .filter(|(_, at)| at.elapsed() < STREAM_TTL)
             .map(|(url, _)| url.clone())
     }
 
-    fn remember_stream(&mut self, id: &str, url: &str) {
+    fn remember_stream(&mut self, id: &str, url: &player::Stream) {
         if self.streams.len() >= STREAM_KEEP {
             self.streams.retain(|_, (_, at)| at.elapsed() < STREAM_TTL);
         }
@@ -2302,7 +2416,7 @@ impl App {
             self.streams.clear();
         }
         self.streams
-            .insert(id.to_string(), (url.to_string(), Instant::now()));
+            .insert(id.to_string(), (url.clone(), Instant::now()));
     }
 
     /* What plays after the current song, when that can be known ahead. */
@@ -2401,7 +2515,7 @@ impl App {
         });
     }
 
-    fn on_stream(&mut self, id: String, result: Result<String, String>) {
+    fn on_stream(&mut self, id: String, result: Result<player::Stream, String>) {
         self.resolving.remove(&id);
         if let Ok(url) = &result {
             self.remember_stream(&id, url);
@@ -2413,11 +2527,13 @@ impl App {
         self.play_stream(result);
     }
 
-    fn play_stream(&mut self, result: Result<String, String>) {
+    fn play_stream(&mut self, result: Result<player::Stream, String>) {
         self.want = None;
         match result {
-            Ok(url) => {
-                if let Err(e) = self.with_player(|p| p.load(&url)) {
+            Ok(stream) => {
+                if let Err(e) =
+                    self.with_player(|p| p.load_with_agent(&stream.url, stream.user_agent))
+                {
                     self.play_state = PlayState::Stopped;
                     self.error(format!("Playback failed: {e:#}"));
                 }
@@ -2453,11 +2569,12 @@ impl App {
         let Some(next) = self.current.and_then(|c| self.queue.get(c + 1)) else {
             return;
         };
-        /* streamed tracks (the default, or too long to download) aren't prefetched */
+        let id = next.id.clone();
         if !self.audio.should_download(next.duration) {
+            let audio = self.audio.clone();
+            std::thread::spawn(move || player::warm_stream(&id, &audio));
             return;
         }
-        let id = next.id.clone();
         if player::cached_audio(&id).is_none() {
             self.fetch_audio(&id);
         }
@@ -2631,11 +2748,68 @@ impl App {
         self.autoplay_seed = None;
         self.stream_cached = false;
         self.resume = None;
+        self.sleep = None;
         if let Some(p) = self.player.as_mut() {
             let _ = p.stop();
         }
         self.play_state = PlayState::Stopped;
         self.position = 0.0;
+    }
+
+    fn set_sleep(&mut self, arg: SleepArg) {
+        match arg {
+            SleepArg::Show => match self.sleep {
+                Some(Sleep::AfterSong) => self.info("Playback will stop after this song"),
+                Some(Sleep::At(_)) => {
+                    let label = self.sleep_label().unwrap_or_default();
+                    self.info(format!("Sleep timer: {label} left"));
+                }
+                None => self.info("No sleep timer set"),
+            },
+            SleepArg::Minutes(m) => {
+                self.sleep = Some(Sleep::At(Instant::now() + Duration::from_secs(m * 60)));
+                self.info(format!("Playback will stop in {m} min"));
+            }
+            SleepArg::AfterSong => {
+                if self.play_state == PlayState::Stopped {
+                    return self.error("Nothing is playing");
+                }
+                self.sleep = Some(Sleep::AfterSong);
+                self.info("Playback will stop after this song");
+            }
+            SleepArg::Off => {
+                let message = if self.sleep.take().is_some() {
+                    "Sleep timer cancelled"
+                } else {
+                    "No sleep timer set"
+                };
+                self.info(message);
+            }
+        }
+    }
+
+    fn check_sleep(&mut self) {
+        let Some(Sleep::At(at)) = self.sleep else {
+            return;
+        };
+        if Instant::now() < at {
+            return;
+        }
+        let was_playing = self.play_state != PlayState::Stopped;
+        self.stop_playback();
+        if was_playing {
+            self.info("Sleep timer: playback stopped");
+        }
+    }
+
+    pub fn sleep_label(&self) -> Option<String> {
+        match self.sleep? {
+            Sleep::AfterSong => Some("song".into()),
+            Sleep::At(at) => {
+                let secs = at.saturating_duration_since(Instant::now()).as_secs();
+                Some(format!("{}m", secs.div_ceil(60)))
+            }
+        }
     }
 
     fn next(&mut self) {
@@ -3113,6 +3287,24 @@ impl App {
         self.info(format!("Volume: {v}%"));
     }
 
+    fn set_speed(&mut self, amount: Amount) {
+        let v = match amount {
+            Amount::Abs(a) => a,
+            Amount::Delta(d) => self.speed + d,
+        };
+        if !v.is_finite() {
+            return self.error("Speed is out of range");
+        }
+        let v = ((v.clamp(0.25, 4.0)) * 100.0).round() / 100.0;
+        self.speed = v;
+        if let Some(p) = self.player.as_mut() {
+            if let Err(e) = p.set_speed(v) {
+                return self.error(format!("{e:#}"));
+            }
+        }
+        self.info(format!("Speed: {v}x"));
+    }
+
     fn toggle_shuffle(&mut self) {
         self.shuffle = !self.shuffle;
         self.played.clear();
@@ -3370,6 +3562,40 @@ impl App {
         }
     }
 
+    /// Likes or unlikes `track`; `None` for `want` flips its current state.
+    fn set_like(&mut self, track: Option<Track>, want: Option<bool>) {
+        let Some(track) = track else {
+            return self.error("No song selected");
+        };
+        let liked = self.store.is_liked(&track.id);
+        let want = want.unwrap_or(!liked);
+        if want == liked {
+            let msg = if liked {
+                "Already in Liked Songs"
+            } else {
+                "Not in Liked Songs"
+            };
+            return self.info(msg);
+        }
+        let had_list = self.store.playlists.contains_key(LIKED_SONGS);
+        self.store.set_liked(&track, want);
+        if self.persist() {
+            let label = track.label();
+            self.info(if want {
+                format!("Liked {label}")
+            } else {
+                format!("Removed {label} from Liked Songs")
+            });
+        }
+        // unliking inside the open Liked Songs list removes the row under the cursor
+        let mut sel = self.selected();
+        // a new Liked Songs list is pinned first, so keep the cursor on the same playlist
+        if !had_list && self.view == View::Playlists && !self.in_playlist() {
+            sel += 1;
+        }
+        self.set_selected(sel);
+    }
+
     fn add_to_playlist(&mut self, name: &str) {
         let i = self.selected();
         let track = match self.view {
@@ -3523,6 +3749,47 @@ impl App {
             self.set_selected(sel);
         }
     }
+
+    fn rename_playlist(&mut self, name: &str, new_name: &str) {
+        if name == LIKED_SONGS {
+            return self.error("Liked Songs can't be renamed");
+        }
+        if self
+            .store
+            .resolve_exact(new_name)
+            .is_some_and(|n| n != name)
+        {
+            return self.error(format!(
+                "Playlist \u{201c}{new_name}\u{201d} already exists"
+            ));
+        }
+        let Some(tracks) = self.store.playlists.remove(name) else {
+            return self.error(format!(
+                "There is no playlist called \u{201c}{name}\u{201d}"
+            ));
+        };
+        self.store.playlists.insert(new_name.to_string(), tracks);
+        if let Some(id) = self.links.links.remove(name) {
+            self.links.links.insert(new_name.to_string(), id);
+            if let Err(e) = self.links.save() {
+                self.error(format!("Could not save renamed playlist link: {e:#}"));
+            }
+        }
+        if self.open.as_deref() == Some(name) {
+            self.open = Some(new_name.to_string());
+        }
+        if self.view == View::Playlists && !self.in_playlist() {
+            let idx = self.store.names().iter().position(|n| *n == new_name);
+            if let Some(i) = idx {
+                self.set_selected(i);
+            }
+        }
+        if self.persist() {
+            self.info(format!(
+                "Renamed \u{201c}{name}\u{201d} to \u{201c}{new_name}\u{201d}"
+            ));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3624,6 +3891,8 @@ mod tests {
             Mode::Lyrics,
             Mode::Artwork,
             Mode::LyricsArtwork,
+            Mode::LyricsStage,
+            Mode::LyricsCard,
         ] {
             app.mode = mode;
             app.status = None;
@@ -3790,6 +4059,35 @@ mod tests {
         assert_eq!(app.history_data.entries.len(), recorded);
     }
 
+    fn check_sleep_timer(app: &mut App) {
+        app.queue = vec![track("aaaaaaaaaaa", "A"), track("bbbbbbbbbbb", "B")];
+        app.current = Some(0);
+        app.on_radio = false;
+        app.want = None;
+        app.play_state = PlayState::Playing;
+
+        app.run_command("sleep 30");
+        assert!(matches!(app.sleep, Some(Sleep::At(_))));
+        assert!(app.sleep_label().is_some_and(|l| l.ends_with('m')));
+        app.run_command("sleep off");
+        assert!(app.sleep.is_none());
+
+        app.sleep = Some(Sleep::At(Instant::now()));
+        app.check_sleep();
+        assert!(app.play_state == PlayState::Stopped);
+        assert!(app.sleep.is_none());
+
+        app.run_command("sleep song");
+        assert!(app.sleep.is_none());
+
+        app.play_state = PlayState::Playing;
+        app.run_command("sleep song");
+        assert_eq!(app.sleep, Some(Sleep::AfterSong));
+        app.on_player(PlayerEvent::EndOfFile);
+        assert!(app.play_state == PlayState::Stopped);
+        assert!(app.sleep.is_none());
+    }
+
     fn check_playlist_playback(app: &mut App) {
         app.queue.clear();
         app.current = None;
@@ -3923,7 +4221,7 @@ mod tests {
         app.on_stream("bbbbbbbbbbb".into(), Ok("https://stream/b".into()));
         assert!(app.resolving.is_empty());
         assert_eq!(
-            app.fresh_stream("bbbbbbbbbbb").as_deref(),
+            app.fresh_stream("bbbbbbbbbbb").as_ref().map(|s| s.url.as_str()),
             Some("https://stream/b")
         );
         assert!(app.play_state == PlayState::Stopped && app.want.is_none());
@@ -3939,7 +4237,7 @@ mod tests {
             assert!(app.fresh_stream("ddddddddddd").is_none());
         }
         for i in 0..STREAM_KEEP * 2 {
-            app.remember_stream(&format!("id{i:09}"), "https://stream/x");
+            app.remember_stream(&format!("id{i:09}"), &"https://stream/x".into());
         }
         assert!(app.streams.len() <= STREAM_KEEP);
         assert!(app.fresh_stream(&format!("id{:09}", STREAM_KEEP * 2 - 1)).is_some());
@@ -4197,6 +4495,94 @@ mod tests {
         app.status = None;
     }
 
+    fn check_likes(app: &mut App) {
+        app.keymap = Keymap::default();
+        app.pending.clear();
+        app.count = None;
+        app.mode = Mode::Normal;
+        app.on_radio = false;
+        app.store.playlists.clear();
+        app.results = vec![track("aaaaaaaaaaa", "A"), track("bbbbbbbbbbb", "B")];
+        app.set_view(View::Results);
+        app.set_selected(0);
+
+        // `f` likes the highlighted song and pressing it again unlikes it
+        press(app, KeyCode::Char('f'));
+        assert!(app.store.is_liked("aaaaaaaaaaa"));
+        assert!(!app.store.is_liked("bbbbbbbbbbb"));
+        press(app, KeyCode::Char('f'));
+        assert!(!app.store.is_liked("aaaaaaaaaaa"));
+
+        // the commands are not toggles
+        app.run_command("like");
+        app.run_command("like");
+        assert_eq!(app.store.playlists[LIKED_SONGS].len(), 1);
+        app.run_command("unlike");
+        app.run_command("unlike");
+        assert!(app.store.playlists[LIKED_SONGS].is_empty());
+
+        app.run_command("like");
+
+        // the song menu offers the opposite of the current state
+        app.set_selected(1);
+        press(app, KeyCode::Char('G'));
+        assert!(app
+            .menu_items
+            .iter()
+            .any(|i| i.action == MenuAction::Like && i.label == "Like"));
+        press(app, KeyCode::Char('f'));
+        assert!(app.mode == Mode::Normal && app.store.is_liked("bbbbbbbbbbb"));
+        press(app, KeyCode::Char('G'));
+        assert!(app
+            .menu_items
+            .iter()
+            .any(|i| i.action == MenuAction::Like && i.label == "Unlike"));
+        press(app, KeyCode::Esc);
+
+        // Liked Songs is listed first, and unliking inside it drops the row
+        app.store.playlists.insert("Ambient".into(), Vec::new());
+        assert_eq!(app.playlist_name(0).as_deref(), Some(LIKED_SONGS));
+        app.set_view(View::Playlists);
+        app.open = Some(LIKED_SONGS.into());
+        app.pl_state.select(Some(1));
+        press(app, KeyCode::Char('f'));
+        assert_eq!(app.store.playlists[LIKED_SONGS].len(), 1);
+        assert_eq!(app.pl_state.selected(), Some(0));
+        press(app, KeyCode::Char('f'));
+        assert!(app.store.playlists[LIKED_SONGS].is_empty());
+        assert_eq!(app.pl_state.selected(), None);
+
+        // on the playlist list nothing is highlighted, so the playing song is used,
+        // and so it is in the fullscreen lyrics view
+        app.open = None;
+        app.queue = vec![track("ccccccccccc", "C")];
+        app.current = Some(0);
+        app.run_command("like");
+        assert!(app.store.is_liked("ccccccccccc"));
+        app.mode = Mode::Lyrics;
+        press(app, KeyCode::Char('f'));
+        assert!(!app.store.is_liked("ccccccccccc"));
+        app.mode = Mode::Normal;
+
+        // the first like creates Liked Songs at the top, and the cursor stays on its playlist
+        app.store.playlists.clear();
+        app.store.playlists.insert("Ambient".into(), Vec::new());
+        let names = app.store.names();
+        let ambient = names.iter().position(|n| *n == "Ambient").unwrap();
+        app.set_selected(ambient);
+        app.run_command("like");
+        assert_eq!(app.playlist_name(0).as_deref(), Some(LIKED_SONGS));
+        assert_eq!(
+            app.playlist_name(app.selected()).as_deref(),
+            Some("Ambient")
+        );
+
+        app.queue.clear();
+        app.current = None;
+        app.run_command("like");
+        assert_eq!(app.status.as_ref().unwrap().text, "No song selected");
+    }
+
     #[test]
     fn playlist_drill_in() {
         let dir = std::env::temp_dir().join(format!("drift-test-{}", std::process::id()));
@@ -4293,6 +4679,7 @@ mod tests {
         assert_eq!(app.queue.len(), 1);
 
         check_pending_playback_events(&mut app);
+        check_sleep_timer(&mut app);
         check_playlist_playback(&mut app);
 
         // Test savealbum and saveresults
@@ -4369,6 +4756,7 @@ mod tests {
         check_stream_cache(&mut app);
         check_autoplay(&mut app);
         check_playlist_sync(&mut app);
+        check_likes(&mut app);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
