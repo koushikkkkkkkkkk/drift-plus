@@ -383,6 +383,9 @@ player_client = {player_client}
 # e.g. [\"--remote-components\", \"ejs:github\"] or [\"--proxy\", \"socks5://127.0.0.1:9050\"].
 ytdlp_args = {ytdlp_args}
 
+# The streaming client yt-dlp uses to fetch audio URLS.
+stream_client = \"{stream_client}\"
+
 [youtube]
 # Keep linked playlists (:link <playlist URL>) up to date with YouTube Music.
 sync = true
@@ -397,8 +400,7 @@ prewarm = true
 # Also look up the song under the cursor after resting on it for a moment, so
 # Enter starts it right away.
 prewarm_selected = true
-# The streaming client yt-dlp uses to fetch audio URLS.
-stream_client = \"{stream_client}\"
+
 
 [keys]
 # Remap keys here. Each line sets an action to one key or a list of keys and
