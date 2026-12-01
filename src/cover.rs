@@ -138,6 +138,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tries_high_resolution_thumbnails_first() {
+        assert_eq!(THUMBNAILS, ["maxresdefault", "sddefault", "hqdefault"]);
+        assert_eq!(thumbnail_url("abc", THUMBNAILS[0]), "https://i.ytimg.com/vi/abc/maxresdefault.jpg");
+    }
+
+    #[test]
     fn requires_a_real_image_protocol() {
         assert!(supports_protocol(ProtocolType::Kitty));
         assert!(supports_protocol(ProtocolType::Iterm2));

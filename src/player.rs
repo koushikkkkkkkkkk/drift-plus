@@ -1116,7 +1116,7 @@ mod tests {
         );
         signed.stream_cookies = true;
         assert_eq!(
-            routes(&signed, None),
+            routes(&signed, Some(Route::Plain)),
             [Route::Cookies, Route::Plain, Route::Android]
         );
         signed.cookies_file = "/tmp/c.txt".into();
@@ -1180,6 +1180,15 @@ mod tests {
         assert_eq!(cache_get("cache-test-live"), Some(stream));
         assert_eq!(cache_get("cache-test-dead"), None);
         assert_eq!(cache_get("cache-test-missing"), None);
+    }
+
+    #[test]
+    fn cached_user_agent_survives_and_stale_stream_can_be_invalidated() {
+        let stream = Stream { url: "http://agent-test".into(), user_agent: Some(VISION_UA) };
+        cache_put("agent-test", stream.clone(), Duration::from_secs(60));
+        assert_eq!(cache_get("agent-test"), Some(stream));
+        invalidate_stream("agent-test");
+        assert_eq!(cache_get("agent-test"), None);
     }
 
     #[test]

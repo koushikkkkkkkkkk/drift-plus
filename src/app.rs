@@ -173,7 +173,7 @@ impl Mode {
         matches!(self, Self::Artwork | Self::LyricsArtwork | Self::LyricsStage | Self::LyricsCard)
     }
 
-    /* F cycles: lyrics -> cover art -> cover art and lyrics -> player */
+    /* Keep the cover-only view between lyrics and upstream cover layouts. */
     pub fn next_fullscreen(self) -> Self {
         match self {
             Self::Lyrics => Self::Artwork,
@@ -3798,6 +3798,18 @@ mod tests {
     use crate::keys::Keys;
     use std::sync::mpsc;
 
+    #[test]
+    fn fullscreen_cycle_preserves_cover_only_and_upstream_layouts() {
+        let mut mode = Mode::Normal;
+        for expected in [Mode::Lyrics, Mode::Artwork, Mode::LyricsArtwork,
+            Mode::LyricsStage, Mode::LyricsCard, Mode::Normal] {
+            mode = mode.next_fullscreen();
+            assert!(mode == expected);
+            assert_eq!(mode.is_lyrics(), mode != Mode::Normal);
+            assert_eq!(mode.has_cover(), !matches!(mode, Mode::Normal | Mode::Lyrics));
+        }
+    }
+
     fn track(id: &str, title: &str) -> Track {
         Track {
             id: id.into(),
@@ -4478,6 +4490,13 @@ mod tests {
             ),
         });
         assert!(!app.store.playlists.contains_key("Fresh") && !app.is_linked("Fresh"));
+
+        // Renaming a linked playlist keeps sync attached to its new local name.
+        app.rename_playlist("Local (YouTube)", "Renamed link");
+        assert!(!app.is_linked("Local (YouTube)"));
+        assert!(app.is_linked("Renamed link"));
+        assert_eq!(Links::load(), app.links);
+        app.rename_playlist("Renamed link", "Local (YouTube)");
 
         // unlinking keeps the songs
         app.run_command("unlink local (youtube)");

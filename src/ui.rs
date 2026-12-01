@@ -1258,7 +1258,7 @@ fn detach_sixel(f: &mut Frame, area: Rect) -> Option<SixelImage> {
             if cell.symbol().contains('\x1b') {
                 let data = cell.symbol().to_owned();
                 cell.set_symbol(" ");
-                cell.set_skip(true);
+                cell.set_diff_option(ratatui::buffer::CellDiffOption::Skip);
                 return Some(SixelImage { x, y, data });
             }
         }
