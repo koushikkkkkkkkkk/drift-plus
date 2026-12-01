@@ -827,6 +827,7 @@ mod tests {
             &Artist::default(),
             &Ui::default(),
             &Discord::default(),
+            &Lastfm::default(),
             &a,
         );
         let c: Config = toml::from_str(&text).unwrap();

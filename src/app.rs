@@ -2571,6 +2571,7 @@ impl App {
         };
         let id = next.id.clone();
         if !self.audio.should_download(next.duration) {
+            if !self.prewarm { return; }
             let audio = self.audio.clone();
             std::thread::spawn(move || player::warm_stream(&id, &audio));
             return;

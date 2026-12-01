@@ -8,7 +8,7 @@ tighter YouTube Music integration.
 
 - **Autoplay.** When the queue or list runs out, playback continues with songs similar to the last one, like YouTube Music's radio. On by default; `:autoplay off` or `autoplay = false` turns it off.
 - **Playlists that update themselves.** `:link <playlist URL>` saves a YouTube / YouTube Music playlist and keeps it in step with YouTube: at startup, every 30 minutes, and on `:sync`. With `cookies_from_browser` set, every playlist in your YouTube Music library and Liked Music are linked for you. See [Synced playlists](#synced-playlists).
-- **A cover art view.** `F` now cycles lyrics → cover art → cover art and lyrics → player.
+- **A cover art view.** `F` now cycles lyrics → cover art → cover art and lyrics → stage → card → player.
 - **Faster starts.** The stream of the next song is looked up while the current one plays, and the song under the cursor is looked up after the cursor rests on it, so the wait for yt-dlp mostly disappears. See [Faster playback](#faster-playback).
 
 The program is called `drift-plus` and keeps its own settings (`~/.config/drift-plus/`), cache and session, so it installs next to the original `drift` without touching it. On its first run it starts from a copy of drift's `config.toml` and playlists if you have them.
@@ -83,6 +83,7 @@ Works on Arch, Debian/Ubuntu, Fedora, openSUSE, Void, Alpine and Gentoo. It inst
 ```bash
 git clone https://github.com/koushikkkkkkkkkk/drift-plus.git
 cd drift-plus
+git checkout arena/b61e3c17-drift-plus
 ./install.sh
 ```
 
@@ -93,7 +94,8 @@ Install the dependencies and [Rust](https://rustup.rs/), then:
 ```bash
 git clone https://github.com/koushikkkkkkkkkk/drift-plus.git
 cd drift-plus
-cargo install --path .
+git checkout arena/b61e3c17-drift-plus
+cargo install --locked --path .
 ```
 
 This puts `drift-plus` in `~/.cargo/bin/`, which is on your `$PATH` if you installed Rust with rustup.
@@ -155,7 +157,7 @@ These are the defaults. You can change them, see [Custom keys](#custom-keys).
 | `gd` | download the highlighted song |
 | `gD` | download the whole album, playlist, queue or loaded results |
 | `L` | toggle the lyrics panel |
-| `F` | cycle fullscreen lyrics → cover art → cover art and lyrics → player |
+| `F` | cycle fullscreen lyrics → cover art → cover art and lyrics → stage → card → player |
 | `/` `:` | search / command line |
 | `?` | help |
 | `q` | quit |
@@ -203,9 +205,11 @@ Press `L` for a lyrics side panel (needs a terminal at least 70 columns wide). P
 1. **Lyrics**: the lyrics on their own.
 2. **Cover art**: the artwork as large as the window allows, with the title, artist, album and a progress bar underneath.
 3. **Cover art and lyrics**: the artwork and track details on the left, lyrics on the right.
-4. Back to the player.
+4. **Stage**: a large cover with a focused lyrics layout.
+5. **Card**: compact cover and track details alongside lyrics.
+6. Back to the player.
 
-`Esc`, `q` or `L` closes any of them. The two cover views hide the bottom player bar to leave more room.
+`Esc`, `q` or `L` closes any of them. The cover views hide the bottom player bar to leave more room.
 
 In the lyrics views the current line gets bold, white text on a dark neutral band, while nearby lines fade with distance. It fills in as it's sung. Songs without synced lyrics show plain text that you can scroll with `j`/`k`.
 
@@ -213,7 +217,7 @@ All fullscreen views keep playback controls available: `Space` to pause or resum
 
 Lyrics come from [LRCLIB](https://lrclib.net) and are only fetched while a lyrics or cover view is open.
 
-Artwork comes from YouTube thumbnails and is only fetched when a cover view is open. The largest thumbnail YouTube has for the song is used (up to 1280 × 720), falling back to smaller ones. Drift trims black bars and crops and resizes the image to 1000 × 1000 pixels. Terminals detected as supporting the Kitty or iTerm2 graphics protocol show the image directly; other terminals use colored half blocks for a rough preview. The cover is hidden in very short windows to leave room for track details.
+Artwork comes from YouTube thumbnails and is only fetched when a cover view is open. The largest thumbnail YouTube has for the song is used (up to 1280 × 720), falling back to smaller ones. Drift trims black bars and crops and resizes the image to 1000 × 1000 pixels. Terminals detected as supporting the Kitty, iTerm2 or Sixel graphics protocol show the image directly; other terminals use colored half blocks for a rough preview. The cover is hidden in very short windows to leave room for track details.
 
 ## Synced playlists
 

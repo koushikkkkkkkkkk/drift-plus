@@ -24,11 +24,11 @@ Start Drift, play a song, then in another terminal run:
 playerctl -l
 ```
 
-You should see Drift in the list of players. In the examples below the player name is `drift`; if `playerctl -l` prints something different (for example `drift.instance12345`), use that name instead.
+You should see Drift in the list of players. In the examples below the player name is `drift_plus`; if `playerctl -l` prints something different (for example `drift_plus.instance12345`), use that name instead.
 
 ```bash
-playerctl -p drift status      # Playing / Paused / Stopped
-playerctl -p drift metadata    # title, artist, album, length, cover art URL
+playerctl -p drift_plus status      # Playing / Paused / Stopped
+playerctl -p drift_plus metadata    # title, artist, album, length, cover art URL
 ```
 
 If both commands work, MPRIS is working and everything below will too.
@@ -36,25 +36,25 @@ If both commands work, MPRIS is working and everything below will too.
 ### 2. Control Drift with playerctl
 
 ```bash
-playerctl -p drift play-pause
-playerctl -p drift next
-playerctl -p drift previous
-playerctl -p drift position 90      # seek to 1:30
-playerctl -p drift position 10+     # forward 10 seconds
-playerctl -p drift position 10-     # back 10 seconds
-playerctl -p drift volume 0.5       # 50%
-playerctl -p drift shuffle toggle
-playerctl -p drift loop Playlist    # None, Track or Playlist
+playerctl -p drift_plus play-pause
+playerctl -p drift_plus next
+playerctl -p drift_plus previous
+playerctl -p drift_plus position 90      # seek to 1:30
+playerctl -p drift_plus position 10+     # forward 10 seconds
+playerctl -p drift_plus position 10-     # back 10 seconds
+playerctl -p drift_plus volume 0.5       # 50%
+playerctl -p drift_plus shuffle toggle
+playerctl -p drift_plus loop Playlist    # None, Track or Playlist
 ```
 
 Print the current song in your own format:
 
 ```bash
-playerctl -p drift metadata --format '{{ artist }} - {{ title }}'
-playerctl -p drift metadata --format '{{ emoji(status) }} {{ artist }} - {{ title }} ({{ duration(position) }}/{{ duration(mpris:length) }})'
+playerctl -p drift_plus metadata --format '{{ artist }} - {{ title }}'
+playerctl -p drift_plus metadata --format '{{ emoji(status) }} {{ artist }} - {{ title }} ({{ duration(position) }}/{{ duration(mpris:length) }})'
 ```
 
-Drop `-p drift` to control whichever player is active. Use `-a` to target all players at once.
+Drop `-p drift_plus` to control whichever player is active. Use `-a` to target all players at once.
 
 ### 3. Media keys
 
@@ -107,10 +107,10 @@ In `~/.config/waybar/config.jsonc`, add `"mpris"` to one of your module lists, t
   "status-icons": {
     "paused": "⏸"
   },
-  "on-click": "playerctl -p drift play-pause",
-  "on-click-right": "playerctl -p drift next",
-  "on-scroll-up": "playerctl -p drift position 5+",
-  "on-scroll-down": "playerctl -p drift position 5-"
+  "on-click": "playerctl -p drift_plus play-pause",
+  "on-click-right": "playerctl -p drift_plus next",
+  "on-scroll-up": "playerctl -p drift_plus position 5+",
+  "on-scroll-down": "playerctl -p drift_plus position 5-"
 }
 ```
 
@@ -134,11 +134,11 @@ This is useful if you want your own text format, or the module to disappear when
 
 ```jsonc
 "custom/drift": {
-  "exec": "playerctl -p drift --follow metadata --format '{{ emoji(status) }} {{ artist }} - {{ title }}'",
+  "exec": "playerctl -p drift_plus --follow metadata --format '{{ emoji(status) }} {{ artist }} - {{ title }}'",
   "format": "{}",
-  "on-click": "playerctl -p drift play-pause",
-  "on-click-right": "playerctl -p drift next",
-  "on-click-middle": "playerctl -p drift previous",
+  "on-click": "playerctl -p drift_plus play-pause",
+  "on-click-right": "playerctl -p drift_plus next",
+  "on-click-middle": "playerctl -p drift_plus previous",
   "max-length": 50
 }
 ```
@@ -157,7 +157,7 @@ Anything that supports MPRIS will pick Drift up on its own:
 For a song-change notification, for example:
 
 ```bash
-playerctl -p drift --follow metadata --format '{{ artist }}|{{ title }}' |
+playerctl -p drift_plus --follow metadata --format '{{ artist }}|{{ title }}' |
 while IFS='|' read -r artist title; do
   notify-send "Now playing" "$artist - $title"
 done
@@ -172,10 +172,10 @@ Drift must be running and have started playback at least once. If it still doesn
 Run `playerctl -l` and use the name it prints with `-p`. If several Drift windows are open, `playerctl` lists each one; only control the one you want with its full name.
 
 **Waybar shows nothing.**
-Test the same command in a terminal first (`playerctl -p drift metadata`). If that works but Waybar doesn't, check that the player name in your config matches, and restart Waybar. If Waybar is installed as a Flatpak or Snap, it may be sandboxed away from the session bus.
+Test the same command in a terminal first (`playerctl -p drift_plus metadata`). If that works but Waybar doesn't, check that the player name in your config matches, and restart Waybar. If Waybar is installed as a Flatpak or Snap, it may be sandboxed away from the session bus.
 
 **Media keys control the wrong player.**
-Without `-p`, `playerctl` picks the most recently active player. Run `playerctld daemon` at login, or pin the keys to Drift with `-p drift`.
+Without `-p`, `playerctl` picks the most recently active player. Run `playerctld daemon` at login, or pin the keys to Drift with `-p drift_plus`.
 
 **Cover art doesn't appear in the widget.**
 Some widgets only show art when the player provides it. Drift only fetches artwork when it needs it (see [Lyrics](#lyrics)), and the art shown by your widget depends on whether that widget can load remote image URLs.
