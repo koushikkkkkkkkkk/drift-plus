@@ -1274,7 +1274,14 @@ fn detach_graphics_rows(f: &mut Frame, area: Rect) -> Vec<SixelImage> {
         for x in area.left()..area.right() {
             let cell = &mut buf[(x, y)];
             if cell.symbol().contains('\x1b') {
-                rows.push(SixelImage { x, y, data: cell.symbol().to_owned() });
+                let mut data = cell.symbol().to_owned();
+                // The widget appends a cursor jump for the text backend. We
+                // position each row ourselves; that jump can scroll the screen
+                // when a cover reaches the bottom of a tall window.
+                if let Some(end) = data.rfind("\x1b[u") {
+                    data.truncate(end + "\x1b[u".len());
+                }
+                rows.push(SixelImage { x, y, data });
                 cell.set_symbol(" ");
                 cell.set_diff_option(ratatui::buffer::CellDiffOption::Skip);
             }
