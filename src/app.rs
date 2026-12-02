@@ -337,6 +337,7 @@ pub struct App {
     pub lyrics_scroll: usize,
     pub lyrics_id: Option<String>,
     pub cover: Option<StatefulProtocol>,
+    cover_source: Option<image::RgbImage>,
     pub sixel: Option<SixelImage>,
     /* Small cover for terminals without image support, drawn with half blocks. */
     pub cover_thumb: Option<image::RgbImage>,
@@ -480,6 +481,7 @@ impl App {
             lyrics_scroll: 0,
             lyrics_id: None,
             cover: None,
+            cover_source: None,
             sixel: None,
             cover_thumb: None,
             image_picker: None,
@@ -758,6 +760,22 @@ impl App {
     pub fn set_image_picker(&mut self, picker: Picker) {
         if cover::supports_protocol(picker.protocol_type()) {
             self.image_picker = Some(picker);
+        }
+    }
+
+    /// A terminal clear removes uploaded graphics, not just text cells.
+    /// Recreate the protocol so its cached upload is sent again on the next draw.
+    pub fn refresh_cover_protocol(&mut self) {
+        self.cover = None;
+        self.cover_thumb = None;
+        if let Some(image) = self.cover_source.as_ref() {
+            if let Some(picker) = self.image_picker.as_ref() {
+                self.cover = Some(picker.new_resize_protocol(
+                    image::DynamicImage::ImageRgb8(image.clone()),
+                ));
+            } else {
+                self.cover_thumb = Some(cover::thumbnail(image));
+            }
         }
     }
 
@@ -1346,6 +1364,7 @@ impl App {
         }
         self.cover_id = Some(id.clone());
         self.cover = None;
+        self.cover_source = None;
         self.cover_thumb = None;
         self.cover_loading = true;
         let tx = self.tx.clone();
@@ -2178,15 +2197,8 @@ impl App {
             }
             AppEvent::Cover { id, image } => {
                 if self.cover_id.as_deref() == Some(id.as_str()) {
-                    match (&self.image_picker, image) {
-                        (Some(picker), Some(image)) => {
-                            self.cover = Some(
-                                picker.new_resize_protocol(image::DynamicImage::ImageRgb8(image)),
-                            );
-                        }
-                        (None, Some(image)) => self.cover_thumb = Some(cover::thumbnail(&image)),
-                        _ => {}
-                    }
+                    self.cover_source = image;
+                    self.refresh_cover_protocol();
                     self.cover_loading = false;
                 }
             }

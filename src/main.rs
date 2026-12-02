@@ -248,6 +248,7 @@ fn event_loop(
         let current = (app.screen_key(), terminal.size()?);
         if current != screen {
             terminal.clear()?;
+            app.refresh_cover_protocol();
             screen = current;
             shown_sixel = None;
         }
