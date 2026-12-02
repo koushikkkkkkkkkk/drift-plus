@@ -117,25 +117,46 @@ pub fn fetch(id: &str) -> Option<RgbImage> {
     if !is_valid_id(id) {
         return None;
     }
-    // this runs on its own thread, so waiting between tries is fine
-    let bytes = (0..ATTEMPTS).find_map(|attempt| {
+    // A valid JPEG can still be YouTube's 120x90 missing-thumbnail placeholder.
+    // Validate/decode each candidate separately so a bad maxres doesn't stop fallback.
+    (0..ATTEMPTS).find_map(|attempt| {
         if attempt > 0 {
             std::thread::sleep(Duration::from_millis(500));
         }
-        THUMBNAILS.iter().find_map(|name| download(id, name))
-    })?;
+        THUMBNAILS.iter().find_map(|name| {
+            let bytes = download(id, name)?;
+            decode_cover(&bytes)
+        })
+    })
+}
+
+fn decode_cover(bytes: &[u8]) -> Option<RgbImage> {
     let mut reader =
         image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(4096);
     limits.max_image_height = Some(4096);
     reader.limits(limits);
-    Some(square_cover(reader.decode().ok()?))
+    let image = reader.decode().ok()?;
+    if image.width() < 320 || image.height() < 180 {
+        return None;
+    }
+    Some(square_cover(image))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_missing_thumbnail_placeholder() {
+        let image = RgbImage::from_pixel(120, 90, image::Rgb([80, 80, 80]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image)
+            .write_to(&mut bytes, image::ImageFormat::Jpeg).unwrap();
+        assert!(decode_cover(bytes.get_ref()).is_none());
+        assert!(decode_cover(b"not a jpeg").is_none());
+    }
 
     #[test]
     fn tries_high_resolution_thumbnails_first() {

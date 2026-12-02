@@ -60,6 +60,7 @@ fn dim() -> Style {
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     app.sixel = None;
+    app.kitty_rows.clear();
     let area = f.area();
     let artwork_mode = app.mode.has_cover();
     let [top, body, playing] = Layout::vertical([
@@ -1266,6 +1267,29 @@ fn detach_sixel(f: &mut Frame, area: Rect) -> Option<SixelImage> {
     None
 }
 
+fn detach_graphics_rows(f: &mut Frame, area: Rect) -> Vec<SixelImage> {
+    let mut rows = Vec::new();
+    let buf = f.buffer_mut();
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            let cell = &mut buf[(x, y)];
+            if cell.symbol().contains('\x1b') {
+                let mut data = cell.symbol().to_owned();
+                // The widget appends a cursor jump for the text backend. We
+                // position each row ourselves; that jump can scroll the screen
+                // when a cover reaches the bottom of a tall window.
+                if let Some(end) = data.rfind("\x1b[u") {
+                    data.truncate(end + "\x1b[u".len());
+                }
+                rows.push(SixelImage { x, y, data });
+                cell.set_symbol(" ");
+                cell.set_diff_option(ratatui::buffer::CellDiffOption::Skip);
+            }
+        }
+    }
+    rows
+}
+
 /* Draws the cover into `art`. If there's nothing to show yet, prints a short
 message across the whole `column` instead, so it doesn't wrap in the
 narrow art box. */
@@ -1285,12 +1309,15 @@ fn draw_cover_art(f: &mut Frame, app: &mut App, track_id: &str, art: Rect, colum
             fit.height.min(art.height),
         );
         f.render_stateful_widget(StatefulImage::default(), image_area, cover);
-        let is_sixel = app
-            .image_picker
-            .as_ref()
-            .is_some_and(|picker| picker.protocol_type() == ProtocolType::Sixel);
-        if is_sixel {
-            app.sixel = detach_sixel(f, image_area);
+        match app.image_picker.as_ref().map(|picker| picker.protocol_type()) {
+            Some(ProtocolType::Sixel) => app.sixel = detach_sixel(f, image_area),
+            Some(ProtocolType::Kitty) => {
+                // Kitty rows contain raw escape sequences and many placeholders
+                // in ONE cell. Sending these through the text diff makes ratatui
+                // count their contents as text width, corrupting cursor tracking.
+                app.kitty_rows = detach_graphics_rows(f, image_area);
+            }
+            _ => {}
         }
         return;
     }
@@ -2588,6 +2615,28 @@ mod tests {
     use ratatui::Terminal;
     use std::sync::mpsc;
 
+    #[test]
+    fn kitty_rows_are_detached_without_scrolling_or_touching_text() {
+        let mut term = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let mut rows = Vec::new();
+        term.draw(|f| {
+            f.render_widget(Paragraph::new("Track title"), Rect::new(2, 10, 30, 1));
+            for y in 1..9 {
+                f.buffer_mut()[(2, y)].set_symbol("\x1b_Gpayload\x1b\\\x1b[splaceholders\x1b[u\x1b[19C\x1b[7B");
+            }
+            rows = detach_graphics_rows(f, Rect::new(2, 1, 20, 8));
+        }).unwrap();
+        assert_eq!(rows.len(), 8);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!((row.x, row.y), (2, i as u16 + 1));
+            assert!(row.data.contains("payload"));
+            assert!(row.data.ends_with("\x1b[u"));
+            assert!(!row.data.contains("\x1b[7B"));
+        }
+        assert!(!text(&term).contains('\x1b'));
+        assert!(text(&term).contains("Track title"));
+    }
+
     fn text(term: &Terminal<TestBackend>) -> String {
         term.backend()
             .buffer()
@@ -2691,7 +2740,8 @@ mod tests {
             ratatui_image::protocol::StatefulProtocolType::Kitty(_)
         ));
         term.draw(|f| draw(f, app)).unwrap();
-        assert!(text(&term).contains("\x1b_G"));
+        assert!(app.kitty_rows.iter().any(|row| row.data.contains("\x1b_G")));
+        assert!(!text(&term).contains('\x1b'));
         let buffer = term.backend().buffer();
         let find = |needle: &str| {
             (1..32)
@@ -2719,6 +2769,14 @@ mod tests {
         term.draw(|f| draw(f, app)).unwrap();
         assert!(!text(&term).contains("Now Playing"));
         assert!(!text(&term).contains("🔈") && !text(&term).contains("⏸"));
+
+        // A fresh backend represents a cleared screen without TestBackend's
+        // retained diff state interfering with the layout assertions above.
+        app.refresh_cover_protocol();
+        let mut redrawn = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        redrawn.draw(|f| draw(f, app)).unwrap();
+        assert!(app.kitty_rows.iter().any(|row| row.data.contains("\x1b_G")));
+        assert!(text(&redrawn).contains("Cover Song"));
 
         // Stale artwork is hidden immediately when playback changes tracks.
         app.cover_id = Some("bbbbbbbbbbb".into());
