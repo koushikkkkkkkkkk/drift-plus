@@ -1425,12 +1425,7 @@ fn draw_cover_stack(f: &mut Frame, app: &mut App, area: Rect, large: bool) {
     // Cells are about twice as tall as wide, so a square cover can't be
     // taller than width / 2. Take 3/4 of that so it doesn't hog the column,
     // and drop the cover completely when the terminal is really short.
-    let room = area.height.saturating_sub(INFO_ROWS);
-    // Use the protocol's detected cell geometry, not an assumed 1:2 font.
-    let fitted = app.cover.as_ref().map(|cover| {
-        cover.size_for(Resize::Fit(None), Rect::new(0, 0, area.width, room))
-    }).filter(|size| size.height >= 4 && size.width > 0);
-    let max_art = fitted.map_or(room.min(area.width / 2), |size| size.height.min(room));
+    let max_art = area.height.saturating_sub(INFO_ROWS).min(area.width / 2);
     let art_h = match max_art {
         0..=3 => 0,
         n if large => n,
@@ -1444,11 +1439,7 @@ fn draw_cover_stack(f: &mut Frame, app: &mut App, area: Rect, large: bool) {
     let total = used.min(area.height);
     // the text below lines up with the cover's edges
     let stack_w = if art_h > 0 {
-        fitted.map_or(art_h.saturating_mul(2), |size| {
-            if max_art == 0 { 0 } else {
-                (u32::from(size.width) * u32::from(art_h) / u32::from(max_art)) as u16
-            }
-        }).min(area.width)
+        (art_h * 2).min(area.width)
     } else {
         area.width
     };

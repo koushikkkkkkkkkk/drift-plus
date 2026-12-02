@@ -48,5 +48,4 @@ Changes to drift. Loosely follows [Keep A Changelog](https://keepachangelog.com/
 ### Cover viewer fixes
 
 - Re-upload cover graphics after clearing the terminal on view changes/resizes.
-- Fit stacked covers using detected image-protocol geometry instead of assuming 1:2 cells.
 - Fall back to the next thumbnail when a candidate is corrupt or a tiny YouTube placeholder.
