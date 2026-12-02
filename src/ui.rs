@@ -2615,6 +2615,28 @@ mod tests {
     use ratatui::Terminal;
     use std::sync::mpsc;
 
+    #[test]
+    fn kitty_rows_are_detached_without_scrolling_or_touching_text() {
+        let mut term = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let mut rows = Vec::new();
+        term.draw(|f| {
+            f.render_widget(Paragraph::new("Track title"), Rect::new(2, 10, 30, 1));
+            for y in 1..9 {
+                f.buffer_mut()[(2, y)].set_symbol("\x1b_Gpayload\x1b\\\x1b[splaceholders\x1b[u\x1b[19C\x1b[7B");
+            }
+            rows = detach_graphics_rows(f, Rect::new(2, 1, 20, 8));
+        }).unwrap();
+        assert_eq!(rows.len(), 8);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!((row.x, row.y), (2, i as u16 + 1));
+            assert!(row.data.contains("payload"));
+            assert!(row.data.ends_with("\x1b[u"));
+            assert!(!row.data.contains("\x1b[7B"));
+        }
+        assert!(!text(&term).contains('\x1b'));
+        assert!(text(&term).contains("Track title"));
+    }
+
     fn text(term: &Terminal<TestBackend>) -> String {
         term.backend()
             .buffer()
