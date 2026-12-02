@@ -1429,7 +1429,7 @@ fn draw_cover_stack(f: &mut Frame, app: &mut App, area: Rect, large: bool) {
     // Use the protocol's detected cell geometry, not an assumed 1:2 font.
     let fitted = app.cover.as_ref().map(|cover| {
         cover.size_for(Resize::Fit(None), Rect::new(0, 0, area.width, room))
-    });
+    }).filter(|size| size.height >= 4 && size.width > 0);
     let max_art = fitted.map_or(room.min(area.width / 2), |size| size.height.min(room));
     let art_h = match max_art {
         0..=3 => 0,
@@ -2699,6 +2699,12 @@ mod tests {
             app.cover.as_ref().unwrap().protocol_type(),
             ratatui_image::protocol::StatefulProtocolType::Kitty(_)
         ));
+        term.draw(|f| draw(f, app)).unwrap();
+        assert!(text(&term).contains("\x1b_G"));
+        // Clearing the terminal must not leave the protocol believing its image
+        // is still uploaded. The retained source can recreate it without HTTP.
+        term.clear().unwrap();
+        app.refresh_cover_protocol();
         term.draw(|f| draw(f, app)).unwrap();
         assert!(text(&term).contains("\x1b_G"));
         let buffer = term.backend().buffer();
