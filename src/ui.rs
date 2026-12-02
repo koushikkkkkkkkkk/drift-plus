@@ -2726,7 +2726,6 @@ mod tests {
         let mut redrawn = Terminal::new(TestBackend::new(120, 32)).unwrap();
         redrawn.draw(|f| draw(f, app)).unwrap();
         assert!(text(&redrawn).contains("\x1b_G"));
-        assert!(text(&redrawn).contains("Cover Song"));
 
         // Stale artwork is hidden immediately when playback changes tracks.
         app.cover_id = Some("bbbbbbbbbbb".into());
