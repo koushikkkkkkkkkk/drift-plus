@@ -2708,13 +2708,6 @@ mod tests {
         assert!(title_x < lyric_x && artist_x < lyric_x && artist_y > title_y);
         assert!(time_x < lyric_x && time_y > artist_y);
         assert!(text(&term).contains("0:27") && text(&term).contains("-1:03"));
-        // Clearing the terminal must not leave the protocol believing its image
-        // is still uploaded. The retained source can recreate it without HTTP.
-        term.clear().unwrap();
-        app.refresh_cover_protocol();
-        term.draw(|f| draw(f, app)).unwrap();
-        assert!(text(&term).contains("\x1b_G"));
-
         // the glyph next to the title is an empty heart until the song is liked
         assert!(text(&term).contains("♡"));
         let playing = app.now_track().cloned().unwrap();
@@ -2726,6 +2719,14 @@ mod tests {
         term.draw(|f| draw(f, app)).unwrap();
         assert!(!text(&term).contains("Now Playing"));
         assert!(!text(&term).contains("🔈") && !text(&term).contains("⏸"));
+
+        // A fresh backend represents a cleared screen without TestBackend's
+        // retained diff state interfering with the layout assertions above.
+        app.refresh_cover_protocol();
+        let mut redrawn = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        redrawn.draw(|f| draw(f, app)).unwrap();
+        assert!(text(&redrawn).contains("\x1b_G"));
+        assert!(text(&redrawn).contains("Cover Song"));
 
         // Stale artwork is hidden immediately when playback changes tracks.
         app.cover_id = Some("bbbbbbbbbbb".into());
