@@ -2692,12 +2692,6 @@ mod tests {
         ));
         term.draw(|f| draw(f, app)).unwrap();
         assert!(text(&term).contains("\x1b_G"));
-        // Clearing the terminal must not leave the protocol believing its image
-        // is still uploaded. The retained source can recreate it without HTTP.
-        term.clear().unwrap();
-        app.refresh_cover_protocol();
-        term.draw(|f| draw(f, app)).unwrap();
-        assert!(text(&term).contains("\x1b_G"));
         let buffer = term.backend().buffer();
         let find = |needle: &str| {
             (1..32)
@@ -2714,6 +2708,13 @@ mod tests {
         assert!(title_x < lyric_x && artist_x < lyric_x && artist_y > title_y);
         assert!(time_x < lyric_x && time_y > artist_y);
         assert!(text(&term).contains("0:27") && text(&term).contains("-1:03"));
+        // Clearing the terminal must not leave the protocol believing its image
+        // is still uploaded. The retained source can recreate it without HTTP.
+        term.clear().unwrap();
+        app.refresh_cover_protocol();
+        term.draw(|f| draw(f, app)).unwrap();
+        assert!(text(&term).contains("\x1b_G"));
+
         // the glyph next to the title is an empty heart until the song is liked
         assert!(text(&term).contains("♡"));
         let playing = app.now_track().cloned().unwrap();
