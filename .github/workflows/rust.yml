@@ -1,0 +1,53 @@
+name: Rust
+
+on:
+  push:
+    branches: [ "main", "arena/**" ]
+  pull_request:
+    branches: [ "main" ]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Build
+      shell: bash
+      run: |
+        set -o pipefail
+        if ! cargo build --locked --color never 2>&1 | tee build.log; then
+          grep -E -A 12 "^error" build.log | head -n 100 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+          exit 1
+        fi
+      env:
+        RUSTFLAGS: -D warnings
+    - name: Run tests
+      shell: bash
+      run: |
+        set -o pipefail
+        if ! cargo test --locked --color never 2>&1 | tee test.log; then
+          # show the reason next to the run, not only in the log
+          grep -E -A 12 "^error|^failures:|^thread .*panicked" test.log | head -n 60 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+          exit 1
+        fi
+    - name: Build release binary
+      run: cargo build --release
+    - uses: actions/upload-artifact@v4
+      with:
+        name: drift-plus-${{ matrix.os }}
+        path: |
+          target/release/drift-plus
+          target/release/drift-plus.exe
