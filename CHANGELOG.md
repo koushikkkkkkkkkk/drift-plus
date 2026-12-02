@@ -49,3 +49,7 @@ Changes to drift. Loosely follows [Keep A Changelog](https://keepachangelog.com/
 
 - Re-upload cover graphics after clearing the terminal on view changes/resizes.
 - Fall back to the next thumbnail when a candidate is corrupt or a tiny YouTube placeholder.
+
+- Kitty: extract raw upload/placeholder rows from the text buffer and write them
+  after the text frame using absolute coordinates. This keeps graphics escape
+  payloads out of ratatui's text-width/diff accounting.

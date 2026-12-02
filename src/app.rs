@@ -339,6 +339,7 @@ pub struct App {
     pub cover: Option<StatefulProtocol>,
     cover_source: Option<image::RgbImage>,
     pub sixel: Option<SixelImage>,
+    pub kitty_rows: Vec<SixelImage>,
     /* Small cover for terminals without image support, drawn with half blocks. */
     pub cover_thumb: Option<image::RgbImage>,
     pub image_picker: Option<Picker>,
@@ -483,6 +484,7 @@ impl App {
             cover: None,
             cover_source: None,
             sixel: None,
+            kitty_rows: Vec::new(),
             cover_thumb: None,
             image_picker: None,
             cover_id: None,
