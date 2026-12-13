@@ -23,11 +23,11 @@ pub struct Track {
 }
 
 impl Track {
-    pub fn display_title(&self) -> String {
+    pub fn source_label(&self) -> &'static str {
         match self.source {
-            Some(TrackSource::Song) => format!("[Song] {}", self.title),
-            Some(TrackSource::YouTube) => format!("[YouTube] {}", self.title),
-            None => self.title.clone(),
+            Some(TrackSource::Song) => "SONG",
+            Some(TrackSource::YouTube) => "YT",
+            None => "",
         }
     }
 
@@ -206,7 +206,7 @@ mod tests {
             r#"{"id":"abcdefghijk","title":"Title","artist":"Artist"}"#,
         ).unwrap();
         assert_eq!(track.source, None);
-        assert_eq!(track.display_title(), "Title");
+        assert_eq!(track.source_label(), "");
         track.source = Some(TrackSource::YouTube);
         let saved = serde_json::to_string(&track).unwrap();
         assert_eq!(serde_json::from_str::<Track>(&saved).unwrap(), track);

@@ -523,7 +523,8 @@ not bypass unavailable, private, or region-restricted uploads.
 ### Combined search
 
 Normal search now queries Songs and YouTube uploads in parallel and interleaves
-results. `[Song]` and `[YouTube]` appear before titles in track tables, identifying
+results. A fixed-width Source column shows muted `SONG` or cyan `YT` before aligned
+titles in track tables, identifying
 the search source rather than verifying an upload's authenticity. Duplicate video
 IDs keep Songs metadata. If either source fails, results from the other are kept.
 Songs continuation pages remain available; YouTube contributes up to 25 uploads

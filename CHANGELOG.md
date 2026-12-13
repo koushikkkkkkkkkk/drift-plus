@@ -80,3 +80,6 @@ Changes to drift. Loosely follows [Keep A Changelog](https://keepachangelog.com/
 - Search Songs and YouTube uploads concurrently, interleave and deduplicate by
   video ID, and show persistent source tags before track-table titles. Keep
   Songs metadata for duplicates and tolerate either source failing.
+
+- Replace inline search-source tags with a fixed-width Source column (`SONG` /
+  `YT`) for aligned, uncluttered titles in results, queue, and history tables.

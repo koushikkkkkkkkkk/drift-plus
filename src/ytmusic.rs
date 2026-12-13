@@ -912,8 +912,8 @@ mod tests {
             vec!["a", "c", "b", "d"]);
         assert_eq!(page.tracks[2].source, Some(Song));
         assert_eq!(page.next.as_deref(), Some("continuation"));
-        assert_eq!(page.tracks[0].display_title(), "[Song] a");
-        assert_eq!(page.tracks[1].display_title(), "[YouTube] c");
+        assert_eq!(page.tracks[0].source_label(), "SONG");
+        assert_eq!(page.tracks[1].source_label(), "YT");
         assert_eq!(page.tracks[1].title, "c");
     }
 

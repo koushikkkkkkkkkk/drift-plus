@@ -245,6 +245,14 @@ fn heart_cell(liked: &HashSet<&str>, id: &str) -> Cell<'static> {
     }
 }
 
+fn source_cell(track: &Track) -> Cell<'static> {
+    let style = match track.source {
+        Some(crate::model::TrackSource::YouTube) => Style::new().fg(Color::Cyan),
+        _ => dim(),
+    };
+    Cell::from(track.source_label()).style(style)
+}
+
 fn track_rows<'a>(
     tracks: &'a [Track],
     playing: Option<(&str, &'a str)>,
@@ -265,7 +273,8 @@ fn track_rows<'a>(
                 Cell::from(marker),
                 heart_cell(liked, &t.id),
                 Cell::from(format!("{:>3}", i + 1)).style(dim()),
-                Cell::from(t.display_title()),
+                source_cell(t),
+                Cell::from(t.title.as_str()),
                 Cell::from(t.artist.as_str()),
             ];
             if show_album {
@@ -290,11 +299,12 @@ fn track_table<'a>(
     block: Block<'a>,
     accent: Color,
 ) -> Table<'a> {
-    let mut header = vec!["", "", "  #", "Title", "Artist"];
+    let mut header = vec!["", "", "  #", "Source", "Title", "Artist"];
     let mut widths = vec![
         Constraint::Length(2),
         Constraint::Length(2),
         Constraint::Length(4),
+        Constraint::Length(6),
         Constraint::Fill(3),
         Constraint::Fill(2),
     ];
@@ -511,7 +521,8 @@ fn draw_history(f: &mut Frame, app: &mut App, area: Rect, most_played: bool) {
             Cell::from(marker),
             heart_cell(&liked, &track.id),
             Cell::from(format!("{:>3}", i + 1)).style(dim()),
-            Cell::from(track.display_title()),
+            source_cell(track),
+            Cell::from(track.title.as_str()),
             Cell::from(track.artist.as_str()),
         ];
         if show_album {
@@ -528,11 +539,12 @@ fn draw_history(f: &mut Frame, app: &mut App, area: Rect, most_played: bool) {
             row
         });
     }
-    let mut header = vec!["", "", "  #", "Title", "Artist"];
+    let mut header = vec!["", "", "  #", "Source", "Title", "Artist"];
     let mut widths = vec![
         Constraint::Length(2),
         Constraint::Length(2),
         Constraint::Length(4),
+        Constraint::Length(6),
         Constraint::Fill(3),
         Constraint::Fill(2),
     ];
@@ -2624,6 +2636,35 @@ mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::Terminal;
     use std::sync::mpsc;
+
+    #[test]
+    fn source_column_aligns_titles_and_colors_uploads() {
+        use crate::model::TrackSource;
+        let tracks: Vec<Track> = [Some(TrackSource::Song), Some(TrackSource::YouTube), None]
+            .into_iter().map(|source| Track {
+                source, id: "abcdefghijk".into(), title: "Aligned Title".into(),
+                artist: "Artist".into(), artists: Vec::new(), album: None, duration: None,
+            }).collect();
+        for show_album in [false, true] {
+            let mut terminal = Terminal::new(TestBackend::new(110, 8)).unwrap();
+            terminal.draw(|f| {
+                let rows = track_rows(&tracks, None, show_album, &HashSet::new());
+                f.render_widget(track_table(rows, show_album, Block::default(), Color::Cyan), f.area());
+            }).unwrap();
+            let buffer = terminal.backend().buffer();
+            let row = |y| (0..110).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+            assert!(row(0).contains("Source"));
+            assert!(row(1).contains("SONG"));
+            assert!(row(2).contains("YT"));
+            assert!(!row(3).contains("SONG") && !row(3).contains("YT"));
+            let title_x = row(1).find("Aligned Title").unwrap();
+            assert_eq!(row(2).find("Aligned Title"), Some(title_x));
+            assert_eq!(row(3).find("Aligned Title"), Some(title_x));
+            let source_x = row(2).find("YT").unwrap() as u16;
+            assert_eq!(buffer[(source_x, 2)].fg, Color::Cyan);
+            assert!(!text(&terminal).contains("[YouTube]"));
+        }
+    }
 
     #[test]
     fn kitty_rows_are_detached_without_scrolling_or_touching_text() {
