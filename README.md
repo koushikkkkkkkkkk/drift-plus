@@ -473,3 +473,21 @@ to follow `main` instead. Configuration/playlists are not removed by this comman
 published to the AUR; an upstream `drift` package is a different application.
 A future `drift-plus-git` AUR package could use `paru -Syu --devel`, but requires
 publishing and maintaining an AUR recipe first.
+
+### Helium browser accounts
+
+Run `:sync helium` to use Helium's Chromium-format profile at
+`~/.config/net.imput.helium`. For a specific profile, use
+`:sync chromium:~/.config/net.imput.helium/Default` (or `Profile 1`, etc.).
+The selected source is remembered in `synced.json`, overrides a configured
+cookie file, and is reused on restart for both sync and account-first playback.
+This does not establish or guarantee Premium membership: YouTube still validates
+the selected browser session. Close Helium if its cookie database cannot be read.
+`:logout` removes the remembered selection; explicit config credentials still
+apply again on a subsequent restart unless removed from `config.toml`.
+
+Authenticated playlists are extracted with yt-dlp first, matching the verified
+Helium command rather than using anonymous InnerTube results first. Sync continues
+past individual failures and now displays success/failure counts before the error.
+A sync success is not a Premium playback test. Keep yt-dlp and its required
+JavaScript runtime current if YouTube requests a challenge solver.

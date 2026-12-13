@@ -662,6 +662,15 @@ pub fn playlist_tracks(id: &str, cookies: Option<&str>) -> Result<Vec<Track>, St
     if !is_playlist_id(id) {
         return Err("invalid playlist id".into());
     }
+    // With an account selected, mirror the user's verified yt-dlp request.
+    // Do not let an anonymous InnerTube response bypass authenticated extraction.
+    if cookies.is_some() {
+        return ytdlp_entries_with(&playlist_url(id), cookies)
+            .map_err(|e| format!("{e:#}"))
+            .and_then(|tracks| if tracks.is_empty() {
+                Err("playlist is empty or has no accessible songs".into())
+            } else { Ok(tracks) });
+    }
     let direct = if id == LIKED_MUSIC {
         Err("needs an account".to_string())
     } else {
@@ -734,9 +743,7 @@ pub fn library_listing(cookies: &str) -> Result<Vec<(String, String)>, String> {
     ])
     .arg(LIBRARY_FEED)
     .stdin(Stdio::null());
-    let out = crate::sys::no_window(&mut cmd)
-        .output()
-        .map_err(|e| format!("could not run yt-dlp ({e}); is it installed and on PATH?"))?;
+    let out = crate::player::run_ytdlp(crate::sys::no_window(&mut cmd), YTDLP_TIMEOUT)?;
     let found = parse_library_lines(&String::from_utf8_lossy(&out.stdout));
     if found.is_empty() && !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);

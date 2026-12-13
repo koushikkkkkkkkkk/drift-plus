@@ -71,6 +71,7 @@ pub enum AppEvent {
         result: Result<std::path::PathBuf, String>,
     },
     Stream {
+        account_epoch: u64,
         id: String,
         result: Result<player::Stream, String>,
     },
@@ -382,6 +383,7 @@ pub struct App {
     /* whether :sync may look through the browsers for a signed-in one */
     find_browser: bool,
     sync_warned: bool,
+    account_epoch: u64,
     audio: Audio,
     result_cursor: Option<usize>,
     buffered: Vec<Track>,
@@ -524,6 +526,7 @@ impl App {
             library: yt.library,
             find_browser: !cfg!(test),
             sync_warned: false,
+            account_epoch: 0,
             audio: cfg.audio.clone(),
             result_cursor: None,
             buffered: Vec::new(),
@@ -575,10 +578,8 @@ impl App {
             None => app.info("Hello! Press / to search, and ? for help"),
         }
         /* the browser an earlier :sync settled on stands in for the config */
-        if app.audio.cookie_source().is_none() {
-            if let Some(browser) = app.links.browser.clone() {
-                app.audio.cookies_from_browser = browser;
-            }
+        if let Some(browser) = app.links.browser.clone() {
+            app.use_browser(browser);
         }
         if yt.sync && !cfg!(test) {
             app.start_sync(false);
@@ -2205,7 +2206,9 @@ impl App {
                 }
             }
             AppEvent::Audio { id, result } => self.on_audio(id, result),
-            AppEvent::Stream { id, result } => self.on_stream(id, result),
+            AppEvent::Stream { account_epoch, id, result } => {
+                if account_epoch == self.account_epoch { self.on_stream(id, result); }
+            },
             AppEvent::Autoplay { seed, result } => self.on_autoplay(seed, result),
             AppEvent::Synced { manual, report } => self.on_synced(manual, report),
             AppEvent::Linked { id, name, result } => self.on_linked(id, name, result),
@@ -2520,12 +2523,13 @@ impl App {
         if !self.resolving.insert(id.to_string()) {
             return;
         }
+        let account_epoch = self.account_epoch;
         let tx = self.tx.clone();
         let id = id.to_string();
         let audio = self.audio.clone();
         std::thread::spawn(move || {
             let result = player::resolve_stream(&id, &audio);
-            let _ = tx.send(AppEvent::Stream { id, result });
+            let _ = tx.send(AppEvent::Stream { account_epoch, id, result });
         });
     }
 
@@ -3060,16 +3064,37 @@ impl App {
         if self.syncing {
             return self.info("Already syncing\u{2026}");
         }
+        let arg = if arg.eq_ignore_ascii_case("helium") {
+            let Some(home) = dirs::home_dir() else {
+                return self.error("Cannot locate your home directory for Helium");
+            };
+            sync::helium_source(&home)
+        } else { arg };
         self.use_browser(arg);
         self.start_sync(true);
     }
 
+    fn reset_account_streams(&mut self) {
+        self.account_epoch = self.account_epoch.wrapping_add(1);
+        self.streams.clear();
+        self.resolving.clear();
+        self.hover = None;
+        self.stream_cached = false;
+        player::reset_account_routes();
+    }
+
     fn use_browser(&mut self, browser: String) {
+        let pending = self.want.clone();
+        self.reset_account_streams();
+        // Explicit browser selection wins over a stale cookies_file setting.
+        self.audio.cookies_file.clear();
+        self.audio.stream_cookies = true;
         self.audio.cookies_from_browser = browser.clone();
         if self.links.browser.as_deref() != Some(browser.as_str()) {
             self.links.browser = Some(browser);
             self.save_links();
         }
+        if let Some(id) = pending { self.resolve_stream(&id); }
     }
 
     fn logout(&mut self) {
@@ -3082,6 +3107,8 @@ impl App {
         if self.audio.cookies_from_browser == browser {
             self.audio.cookies_from_browser.clear();
         }
+        self.reset_account_streams();
+        if let Some(id) = self.want.clone() { self.resolve_stream(&id); }
         self.save_links();
         self.info(format!(
             "No longer using {} \u{2014} linked playlists stay",
@@ -3145,12 +3172,12 @@ impl App {
                 self.sync_warned = true;
                 self.error(match synced + failed {
                     0 => e,
-                    _ => format!("Sync problem: {e} ({synced} synced, {failed} failed)"),
+                    _ => format!("Sync: {synced} synced, {failed} failed — {e}"),
                 });
             }
             _ if manual || updated > 0 => self.info(match via {
                 Some(browser) => format!(
-                    "Signed in through {browser} \u{2014} synced {synced} playlists ({added} new); they stay up to date from now on"
+                    "Using {browser} \u{2014} synced {synced} playlists ({added} new); they stay up to date from now on"
                 ),
                 None => format!(
                     "Synced {synced} playlists with YouTube Music ({updated} updated, {added} new)"
@@ -4790,6 +4817,20 @@ mod tests {
         check_stream_cache(&mut app);
         check_autoplay(&mut app);
         check_playlist_sync(&mut app);
+        // Explicit profile selection overrides a stale file and rejects old jobs.
+        app.want = None;
+        let audio = app.audio.clone();
+        app.audio.cookies_file = "/stale/cookies.txt".into();
+        let old_epoch = app.account_epoch;
+        app.use_browser("chromium:/helium/Default".into());
+        assert!(app.audio.cookies_file.is_empty() && app.audio.stream_cookies);
+        assert_eq!(app.audio.cookie_source().as_deref(), Some("chromium:/helium/Default"));
+        app.on_event(AppEvent::Stream { account_epoch: old_epoch,
+            id: "stale0000000".into(), result: Ok("https://stale".into()) });
+        assert!(app.fresh_stream("stale0000000").is_none());
+        app.logout();
+        app.audio = audio;
+
         check_likes(&mut app);
 
         let _ = std::fs::remove_dir_all(&dir);

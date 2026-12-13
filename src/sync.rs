@@ -132,6 +132,11 @@ const FIREFOX_FORKS: [&str; 10] = [
     "AppData/Roaming/librewolf/Profiles",
 ];
 
+/// Helium uses Chromium's cookie format, but a different user-data directory.
+pub fn helium_source(home: &std::path::Path) -> String {
+    format!("chromium:{}", home.join(".config/net.imput.helium").display())
+}
+
 /// Every browser worth asking, given the home directory.
 pub fn browser_candidates(home: Option<&std::path::Path>) -> Vec<String> {
     let mut list: Vec<String> = BROWSERS.iter().map(|b| b.to_string()).collect();
@@ -139,6 +144,9 @@ pub fn browser_candidates(home: Option<&std::path::Path>) -> Vec<String> {
         list.push("safari".into());
     }
     if let Some(home) = home {
+        if home.join(".config/net.imput.helium").is_dir() {
+            list.insert(0, helium_source(home));
+        }
         for dir in FIREFOX_FORKS {
             let path = home.join(dir);
             if path.is_dir() {
@@ -153,6 +161,9 @@ pub fn browser_candidates(home: Option<&std::path::Path>) -> Vec<String> {
 pub fn browser_label(source: &str) -> String {
     if source.starts_with("file:") {
         return "cookies file".into();
+    }
+    if source.starts_with("chromium:") && source.contains("net.imput.helium") {
+        return "Helium".into();
     }
     match source.split_once(':') {
         Some((_, path)) => FIREFOX_FORKS
@@ -259,6 +270,16 @@ mod tests {
 
     fn pair(id: &str, title: &str) -> (String, String) {
         (id.to_string(), title.to_string())
+    }
+
+    #[test]
+    fn helium_is_detected_before_unrelated_browser_sessions() {
+        let home = std::env::temp_dir().join(format!("helium-detect-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".config/net.imput.helium/Default")).unwrap();
+        let candidates = browser_candidates(Some(&home));
+        assert_eq!(candidates[0], helium_source(&home));
+        assert_eq!(browser_label(&candidates[0]), "Helium");
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
