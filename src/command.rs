@@ -71,6 +71,7 @@ pub enum Command {
     Sync(Option<String>),
     Logout,
     SyncErrors,
+    AudioInfo,
     Autoplay(Option<bool>),
     Help,
 }
@@ -124,6 +125,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "login",
     "logout",
     "sync-errors",
+    "audio",
     "autoplay",
     "help",
 ];
@@ -314,6 +316,7 @@ pub fn parse(line: &str) -> Result<Option<Command>, String> {
         "sync" | "login" => Sync(Some(unquote(arg).to_string()).filter(|a| !a.is_empty())),
         "logout" => Logout,
         "sync-errors" => SyncErrors,
+        "audio" => AudioInfo,
         "autoplay" | "auto" => Autoplay(match arg.to_ascii_lowercase().as_str() {
             "" | "toggle" => None,
             "on" | "yes" | "true" | "1" => Some(true),
@@ -333,6 +336,7 @@ mod tests {
     #[test]
     fn hyphenated_sync_errors_is_not_a_browser_selection() {
         assert_eq!(parse(":sync-errors"), Ok(Some(Command::SyncErrors)));
+        assert_eq!(parse(":audio"), Ok(Some(Command::AudioInfo)));
         assert_eq!(parse("sync helium"), Ok(Some(Command::Sync(Some("helium".into())))));
         assert!(parse("sync-unknown").is_err());
     }

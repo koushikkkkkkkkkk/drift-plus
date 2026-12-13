@@ -121,6 +121,7 @@ pub enum PlayerEvent {
     Duration(Option<f64>),
     Paused(bool),
     Volume(f64),
+    AudioProperty(String, Option<String>),
     FileLoaded,
     EndOfFile,
     LoadError(String),
@@ -213,6 +214,9 @@ impl Player {
             (2, "duration"),
             (3, "pause"),
             (4, "volume"),
+            (5, "audio-codec-name"),
+            (6, "audio-bitrate"),
+            (7, "audio-params/samplerate"),
         ] {
             player.send(json!(["observe_property", id, prop]))?;
         }
@@ -927,6 +931,12 @@ fn parse_event(v: &Value) -> Option<PlayerEvent> {
                 "pause" => Some(PlayerEvent::Paused(
                     data.and_then(Value::as_bool).unwrap_or(false),
                 )),
+                "audio-codec-name" | "audio-bitrate" | "audio-params/samplerate" => {
+                    let name = v.get("name")?.as_str()?.to_string();
+                    let value = data.and_then(|d| d.as_str().map(str::to_string)
+                        .or_else(|| d.as_f64().filter(|v| v.is_finite() && *v > 0.0).map(|n| n.to_string())));
+                    Some(PlayerEvent::AudioProperty(name, value))
+                }
                 "volume" => data.and_then(Value::as_f64).map(PlayerEvent::Volume),
                 _ => None,
             }
@@ -962,6 +972,14 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn audio_properties_allow_unavailable_values() {
+        let event = parse_event(&json!({"event":"property-change", "name":"audio-bitrate", "data":256000}));
+        assert!(matches!(event, Some(PlayerEvent::AudioProperty(name, Some(value))) if name == "audio-bitrate" && value == "256000"));
+        assert!(matches!(parse_event(&json!({"event":"property-change", "name":"audio-bitrate"})),
+            Some(PlayerEvent::AudioProperty(_, None))));
+    }
+
     #[test]
     fn stream_cache_keys_separate_accounts_and_client_settings() {
         let plain = Audio::default();

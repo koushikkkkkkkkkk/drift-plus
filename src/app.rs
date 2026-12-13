@@ -357,6 +357,7 @@ pub struct App {
     pub play_state: PlayState,
     pub position: f64,
     pub duration: f64,
+    audio_properties: HashMap<String, String>,
     pub volume: u8,
     pub speed: f64,
     pub sleep: Option<Sleep>,
@@ -505,6 +506,7 @@ impl App {
             play_state: PlayState::Stopped,
             position: 0.0,
             duration: 0.0,
+            audio_properties: HashMap::new(),
             volume: p.volume,
             speed: 1.0,
             sleep: None,
@@ -1302,6 +1304,15 @@ impl App {
         self.mode = Mode::Help;
     }
 
+    fn audio_readout(&self) -> String {
+        let codec = self.audio_properties.get("audio-codec-name").map(String::as_str).unwrap_or("unknown codec");
+        let bitrate = self.audio_properties.get("audio-bitrate").and_then(|v| v.parse::<f64>().ok())
+            .map(|n| format!("{:.0} kb/s", n / 1000.0)).unwrap_or_else(|| "bitrate unavailable".into());
+        let rate = self.audio_properties.get("audio-params/samplerate").and_then(|v| v.parse::<f64>().ok())
+            .map(|n| format!("{} kHz", n / 1000.0)).unwrap_or_else(|| "sample rate unavailable".into());
+        format!("mpv input: {codec} · {bitrate} · {rate} (not Bluetooth/output quality)")
+    }
+
     fn key_info(&mut self, key: KeyEvent) {
         if self.showing_sync_details {
             match key.code {
@@ -1724,6 +1735,7 @@ impl App {
             Command::Sync(None) => self.start_sync(true),
             Command::Sync(Some(arg)) => self.sync_with_arg(arg),
             Command::Logout => self.logout(),
+            Command::AudioInfo => self.info(self.audio_readout()),
             Command::SyncErrors => {
                 self.showing_sync_details = true;
                 self.sync_details_scroll = 0;
@@ -2322,6 +2334,7 @@ impl App {
             && matches!(
                 &ev,
                 PlayerEvent::Position(_)
+                    | PlayerEvent::AudioProperty(_, _)
                     | PlayerEvent::Duration(_)
                     | PlayerEvent::FileLoaded
                     | PlayerEvent::EndOfFile
@@ -2340,6 +2353,10 @@ impl App {
                 (PlayState::Paused, false) => self.play_state = PlayState::Playing,
                 _ => {}
             },
+            PlayerEvent::AudioProperty(name, value) => {
+                if let Some(value) = value { self.audio_properties.insert(name, value); }
+                else { self.audio_properties.remove(&name); }
+            }
             PlayerEvent::Volume(v) => self.volume = v.round().clamp(0.0, 130.0) as u8,
             PlayerEvent::FileLoaded => {
                 self.play_state = PlayState::Playing;
@@ -2430,6 +2447,7 @@ impl App {
     }
 
     fn load_track(&mut self, id: &str, duration: Option<u32>) {
+        self.audio_properties.clear();
         self.want = Some(id.to_string());
         self.autoplay_seed = None;
         self.stream_cached = false;
@@ -2794,6 +2812,7 @@ impl App {
     }
 
     fn stop_playback(&mut self) {
+        self.audio_properties.clear();
         self.want = None;
         self.autoplay_seed = None;
         self.stream_cached = false;
@@ -3155,7 +3174,9 @@ impl App {
 
     fn on_synced(&mut self, manual: bool, report: sync::Report) {
         self.syncing = false;
-        let mut details = Vec::new();
+        let skipped = report.skipped.len();
+        let mut details: Vec<String> = report.skipped.iter()
+            .map(|(name, reason)| format!("Skipped {name}: {reason}")).collect();
         if let Some(error) = &report.library_error { details.push(format!("Library: {error}")); }
         for (name, result) in &report.lists {
             if let Err(error) = result { details.push(format!("{name}: {error}")); }
@@ -3216,15 +3237,15 @@ impl App {
                 self.sync_warned = true;
                 self.error(match synced + failed {
                     0 => e,
-                    _ => format!("Sync: {synced} synced, {failed} failed (:sync-errors) — {e}"),
+                    _ => format!("Sync: {synced} synced, {skipped} skipped, {failed} failed (:sync-errors) — {e}"),
                 });
             }
             _ if manual || updated > 0 => self.info(match via {
                 Some(browser) => format!(
-                    "Using {browser} \u{2014} synced {synced} playlists ({added} new); they stay up to date from now on"
+                    "Using {browser} \u{2014} synced {synced} playlists ({added} new, {skipped} skipped); they stay up to date from now on"
                 ),
                 None => format!(
-                    "Synced {synced} playlists with YouTube Music ({updated} updated, {added} new)"
+                    "Synced {synced} playlists with YouTube Music ({updated} updated, {added} new, {skipped} skipped)"
                 ),
             }),
             _ => {}
@@ -4450,6 +4471,7 @@ mod tests {
             }
             sync::Report {
                 links: found,
+                skipped: Vec::new(),
                 added: 0,
                 lists: lists
                     .into_iter()

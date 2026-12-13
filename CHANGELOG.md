@@ -68,3 +68,8 @@ Changes to drift. Loosely follows [Keep A Changelog](https://keepachangelog.com/
 - Fix `:sync-errors` being misparsed as `:sync -errors`, which could replace
   the remembered browser with an unsupported name. Validate browser selectors
   before changing account state and discard invalid remembered selections.
+
+- Helium shortcut now targets the verified `Default` profile.
+- Unsupported generated Mixes are reported as skipped while saved tracks/links
+  are retained; ordinary missing playlists remain errors.
+- Add `:audio` input codec/bitrate/sample-rate readout from mpv properties.

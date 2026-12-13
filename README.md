@@ -495,3 +495,18 @@ JavaScript runtime current if YouTube requests a challenge solver.
 Use `:sync-errors` to view complete errors from the latest sync in a wrapped,
 scrollable dialog (`j`/`k` to scroll, any other key to close). Reports stay in
 memory; cookie values are not requested or printed by this feature.
+
+### Sync skips and playback quality
+
+`:sync helium` now selects `~/.config/net.imput.helium/Default`, the profile
+verified for this setup. Other profiles can still be selected explicitly.
+Generated Mixes (`RD…`) that yt-dlp reports as “playlist type is unviewable”
+are counted as skipped, not failed. Their links and saved tracks are retained;
+they will be tried again on the next sync. Ordinary missing/inaccessible playlists
+remain failures: no links are rewritten or deleted automatically. `:sync-errors`
+shows both skipped reasons and actual errors.
+
+While playing, run `:audio` for mpv's reported input codec, bitrate and sample rate.
+Missing values are shown as unavailable rather than inferred from Premium status.
+Bitrate may be an estimate and can vary for VBR audio. This readout does not
+measure Bluetooth LDAC bitrate, device output format, or certify Premium quality.

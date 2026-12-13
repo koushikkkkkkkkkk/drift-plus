@@ -96,6 +96,7 @@ pub struct Report {
     /* the links after library discovery */
     pub links: Links,
     pub added: usize,
+    pub skipped: Vec<(String, String)>,
     pub lists: Vec<(String, Result<Vec<Track>, String>)>,
     pub library_error: Option<String>,
     /* the browser a search for a signed-in one settled on */
@@ -140,7 +141,7 @@ pub fn valid_browser_source(source: &str) -> bool {
 
 /// Helium uses Chromium's cookie format, but a different user-data directory.
 pub fn helium_source(home: &std::path::Path) -> String {
-    format!("chromium:{}", home.join(".config/net.imput.helium").display())
+    format!("chromium:{}", home.join(".config/net.imput.helium/Default").display())
 }
 
 /// Every browser worth asking, given the home directory.
@@ -215,21 +216,29 @@ pub fn sync_with(
         Some(Err(error)) => library_error = Some(error),
         None => {}
     }
+    let mut skipped = Vec::new();
     let lists = links
         .links
         .iter()
-        .map(|(name, id)| {
+        .filter_map(|(name, id)| {
             let result = fetch(id).and_then(|tracks| match tracks.is_empty() {
                 true => Err("YouTube returned no songs".to_string()),
                 false => Ok(tracks),
             });
-            (name.clone(), result)
+            if let Err(error) = &result {
+                if id.starts_with("RD") && error.to_ascii_lowercase().contains("playlist type is unviewable") {
+                    skipped.push((name.clone(), "Generated Mix unsupported by yt-dlp; saved tracks kept".into()));
+                    return None;
+                }
+            }
+            Some((name.clone(), result))
         })
         .collect();
     Report {
         links,
         added,
         lists,
+        skipped,
         library_error,
         detected: None,
     }
@@ -279,6 +288,22 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_mixes_are_skipped_but_missing_playlists_still_fail() {
+        let mut links = Links::default();
+        links.links.insert("Mix".into(), "RDabc".into());
+        links.links.insert("jazz".into(), "PLjazz".into());
+        let report = sync_with(links.clone(), &BTreeSet::new(), None, |id| {
+            Err(if id.starts_with("RD") { "This playlist type is unviewable." }
+                else { "The playlist does not exist." }.into())
+        });
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.lists.len(), 1);
+        assert_eq!(report.lists[0].0, "jazz");
+        assert!(report.lists[0].1.is_err());
+        assert_eq!(report.links, links);
+    }
+
+    #[test]
     fn validates_browser_sources_without_rejecting_custom_profiles() {
         assert!(valid_browser_source("chromium:~/.config/net.imput.helium/Default"));
         assert!(valid_browser_source("chrome+gnomekeyring:Profile 1"));
@@ -292,6 +317,7 @@ mod tests {
         std::fs::create_dir_all(home.join(".config/net.imput.helium/Default")).unwrap();
         let candidates = browser_candidates(Some(&home));
         assert_eq!(candidates[0], helium_source(&home));
+        assert!(candidates[0].ends_with("net.imput.helium/Default"));
         assert_eq!(browser_label(&candidates[0]), "Helium");
         std::fs::remove_dir_all(home).unwrap();
     }
