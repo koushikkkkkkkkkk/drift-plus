@@ -24,6 +24,7 @@ pub enum SleepArg {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Search(String),
+    Youtube(String),
     Play(Option<usize>),
     Pause,
     Resume,
@@ -78,6 +79,7 @@ pub enum Command {
 
 pub const COMMAND_NAMES: &[&str] = &[
     "search",
+    "youtube",
     "play",
     "pause",
     "resume",
@@ -219,6 +221,12 @@ pub fn parse(line: &str) -> Result<Option<Command>, String> {
             }
             Search(arg.to_string())
         }
+        "youtube" => {
+            if arg.is_empty() {
+                return Err("usage: :youtube <query>".into());
+            }
+            Youtube(arg.to_string())
+        }
         "play" => Play(index_arg(arg, "play")?),
         "pause" => Pause,
         "resume" | "unpause" => Resume,
@@ -332,6 +340,15 @@ pub fn parse(line: &str) -> Result<Option<Command>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn youtube_search_command() {
+        assert_eq!(parse("youtube Drake The Heart Part 6"),
+            Ok(Some(Command::Youtube("Drake The Heart Part 6".into()))));
+        assert!(parse("youtube").is_err());
+        assert!(parse("youtube   ").is_err());
+        assert!(COMMAND_NAMES.contains(&"youtube"));
+    }
 
     #[test]
     fn hyphenated_sync_errors_is_not_a_browser_selection() {

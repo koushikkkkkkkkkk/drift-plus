@@ -510,3 +510,12 @@ While playing, run `:audio` for mpv's reported input codec, bitrate and sample r
 Missing values are shown as unavailable rather than inferred from Premium status.
 Bitrate may be an estimate and can vary for VBR audio. This readout does not
 measure Bluetooth LDAC bitrate, device output format, or certify Premium quality.
+
+### Broader YouTube search (testing)
+
+Use `:youtube Drake The Heart Part 6` to search YouTube uploads directly.
+Results appear under a `YouTube:` heading and play through the existing playback
+route. This requires `yt-dlp` and returns up to 25 results; uploader metadata may
+not identify the actual artist. Normal Songs search is unchanged. This is the
+first testing step before combined, source-tagged search results. Search does
+not bypass unavailable, private, or region-restricted uploads.

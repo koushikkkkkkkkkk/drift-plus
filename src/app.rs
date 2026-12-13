@@ -1652,6 +1652,11 @@ impl App {
     fn exec(&mut self, cmd: Command) {
         match cmd {
             Command::Search(q) => self.start_search(q),
+            Command::Youtube(q) => self.spawn_loader(
+                format!("YouTube: {q}"),
+                format!("Searching YouTube for “{q}”"),
+                move || ytmusic::youtube_search(&q),
+            ),
             Command::Play(None) => self.play_default(),
             Command::Play(Some(n)) => {
                 let len = self.cur_len();

@@ -573,6 +573,12 @@ pub fn parse_radio_response(v: &Value) -> Vec<Track> {
         .collect()
 }
 
+pub fn youtube_search(query: &str) -> Result<Page, String> {
+    ytdlp_search(query)
+        .map(Page::from)
+        .map_err(|e| format!("YouTube search failed: {e:#}"))
+}
+
 fn ytdlp_search(query: &str) -> Result<Vec<Track>> {
     ytdlp_entries(&format!("ytsearch{FALLBACK_COUNT}:{query}"))
 }

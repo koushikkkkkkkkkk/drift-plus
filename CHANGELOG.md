@@ -73,3 +73,6 @@ Changes to drift. Loosely follows [Keep A Changelog](https://keepachangelog.com/
 - Unsupported generated Mixes are reported as skipped while saved tracks/links
   are retained; ordinary missing playlists remain errors.
 - Add `:audio` input codec/bitrate/sample-rate readout from mpv properties.
+
+- Add explicit `:youtube <query>` upload search for testing broader coverage;
+  keep normal Songs search unchanged.
