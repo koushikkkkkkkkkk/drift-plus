@@ -71,6 +71,7 @@ pub enum AppEvent {
         result: Result<std::path::PathBuf, String>,
     },
     Stream {
+        account_epoch: u64,
         id: String,
         result: Result<player::Stream, String>,
     },
@@ -325,6 +326,9 @@ pub struct App {
     cmd_cycle: Option<String>,
     pub artist_opts: Vec<String>,
     pub info_track: Option<Track>,
+    pub sync_details: String,
+    pub showing_sync_details: bool,
+    pub sync_details_scroll: u16,
     pub artist_sel: usize,
     pub picks: Vec<Collection>,
     pub pick_sel: usize,
@@ -337,7 +341,9 @@ pub struct App {
     pub lyrics_scroll: usize,
     pub lyrics_id: Option<String>,
     pub cover: Option<StatefulProtocol>,
+    cover_source: Option<image::RgbImage>,
     pub sixel: Option<SixelImage>,
+    pub kitty_rows: Vec<SixelImage>,
     /* Small cover for terminals without image support, drawn with half blocks. */
     pub cover_thumb: Option<image::RgbImage>,
     pub image_picker: Option<Picker>,
@@ -351,6 +357,7 @@ pub struct App {
     pub play_state: PlayState,
     pub position: f64,
     pub duration: f64,
+    audio_properties: HashMap<String, String>,
     pub volume: u8,
     pub speed: f64,
     pub sleep: Option<Sleep>,
@@ -380,6 +387,7 @@ pub struct App {
     /* whether :sync may look through the browsers for a signed-in one */
     find_browser: bool,
     sync_warned: bool,
+    account_epoch: u64,
     audio: Audio,
     result_cursor: Option<usize>,
     buffered: Vec<Track>,
@@ -468,6 +476,9 @@ impl App {
             cmd_cycle: None,
             artist_opts: Vec::new(),
             info_track: None,
+            sync_details: "No sync completed yet.".into(),
+            showing_sync_details: false,
+            sync_details_scroll: 0,
             artist_sel: 0,
             picks: Vec::new(),
             pick_sel: 0,
@@ -480,7 +491,9 @@ impl App {
             lyrics_scroll: 0,
             lyrics_id: None,
             cover: None,
+            cover_source: None,
             sixel: None,
+            kitty_rows: Vec::new(),
             cover_thumb: None,
             image_picker: None,
             cover_id: None,
@@ -493,6 +506,7 @@ impl App {
             play_state: PlayState::Stopped,
             position: 0.0,
             duration: 0.0,
+            audio_properties: HashMap::new(),
             volume: p.volume,
             speed: 1.0,
             sleep: None,
@@ -520,6 +534,7 @@ impl App {
             library: yt.library,
             find_browser: !cfg!(test),
             sync_warned: false,
+            account_epoch: 0,
             audio: cfg.audio.clone(),
             result_cursor: None,
             buffered: Vec::new(),
@@ -571,9 +586,13 @@ impl App {
             None => app.info("Hello! Press / to search, and ? for help"),
         }
         /* the browser an earlier :sync settled on stands in for the config */
-        if app.audio.cookie_source().is_none() {
-            if let Some(browser) = app.links.browser.clone() {
-                app.audio.cookies_from_browser = browser;
+        if let Some(browser) = app.links.browser.clone() {
+            if sync::valid_browser_source(&browser) {
+                app.use_browser(browser);
+            } else {
+                app.links.browser = None;
+                app.save_links();
+                app.error("Discarded an invalid saved browser selection. Run :sync helium to select your account again.");
             }
         }
         if yt.sync && !cfg!(test) {
@@ -758,6 +777,22 @@ impl App {
     pub fn set_image_picker(&mut self, picker: Picker) {
         if cover::supports_protocol(picker.protocol_type()) {
             self.image_picker = Some(picker);
+        }
+    }
+
+    /// A terminal clear removes uploaded graphics, not just text cells.
+    /// Recreate the protocol so its cached upload is sent again on the next draw.
+    pub fn refresh_cover_protocol(&mut self) {
+        self.cover = None;
+        self.cover_thumb = None;
+        if let Some(image) = self.cover_source.as_ref() {
+            if let Some(picker) = self.image_picker.as_ref() {
+                self.cover = Some(picker.new_resize_protocol(
+                    image::DynamicImage::ImageRgb8(image.clone()),
+                ));
+            } else {
+                self.cover_thumb = Some(cover::thumbnail(image));
+            }
         }
     }
 
@@ -1269,7 +1304,30 @@ impl App {
         self.mode = Mode::Help;
     }
 
-    fn key_info(&mut self, _key: KeyEvent) {
+    fn audio_readout(&self) -> String {
+        let codec = self.audio_properties.get("audio-codec-name").map(String::as_str).unwrap_or("unknown codec");
+        let bitrate = self.audio_properties.get("audio-bitrate").and_then(|v| v.parse::<f64>().ok())
+            .map(|n| format!("{:.0} kb/s", n / 1000.0)).unwrap_or_else(|| "bitrate unavailable".into());
+        let rate = self.audio_properties.get("audio-params/samplerate").and_then(|v| v.parse::<f64>().ok())
+            .map(|n| format!("{} kHz", n / 1000.0)).unwrap_or_else(|| "sample rate unavailable".into());
+        format!("mpv input: {codec} · {bitrate} · {rate} (not Bluetooth/output quality)")
+    }
+
+    fn key_info(&mut self, key: KeyEvent) {
+        if self.showing_sync_details {
+            match key.code {
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.sync_details_scroll = self.sync_details_scroll.saturating_add(1);
+                    return;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.sync_details_scroll = self.sync_details_scroll.saturating_sub(1);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.showing_sync_details = false;
         self.mode = Mode::Normal;
         self.info_track = None;
     }
@@ -1346,6 +1404,7 @@ impl App {
         }
         self.cover_id = Some(id.clone());
         self.cover = None;
+        self.cover_source = None;
         self.cover_thumb = None;
         self.cover_loading = true;
         let tx = self.tx.clone();
@@ -1676,6 +1735,12 @@ impl App {
             Command::Sync(None) => self.start_sync(true),
             Command::Sync(Some(arg)) => self.sync_with_arg(arg),
             Command::Logout => self.logout(),
+            Command::AudioInfo => self.info(self.audio_readout()),
+            Command::SyncErrors => {
+                self.showing_sync_details = true;
+                self.sync_details_scroll = 0;
+                self.mode = Mode::Info;
+            },
             Command::Autoplay(on) => {
                 self.autoplay = on.unwrap_or(!self.autoplay);
                 if !self.autoplay {
@@ -2178,20 +2243,15 @@ impl App {
             }
             AppEvent::Cover { id, image } => {
                 if self.cover_id.as_deref() == Some(id.as_str()) {
-                    match (&self.image_picker, image) {
-                        (Some(picker), Some(image)) => {
-                            self.cover = Some(
-                                picker.new_resize_protocol(image::DynamicImage::ImageRgb8(image)),
-                            );
-                        }
-                        (None, Some(image)) => self.cover_thumb = Some(cover::thumbnail(&image)),
-                        _ => {}
-                    }
+                    self.cover_source = image;
+                    self.refresh_cover_protocol();
                     self.cover_loading = false;
                 }
             }
             AppEvent::Audio { id, result } => self.on_audio(id, result),
-            AppEvent::Stream { id, result } => self.on_stream(id, result),
+            AppEvent::Stream { account_epoch, id, result } => {
+                if account_epoch == self.account_epoch { self.on_stream(id, result); }
+            },
             AppEvent::Autoplay { seed, result } => self.on_autoplay(seed, result),
             AppEvent::Synced { manual, report } => self.on_synced(manual, report),
             AppEvent::Linked { id, name, result } => self.on_linked(id, name, result),
@@ -2274,6 +2334,7 @@ impl App {
             && matches!(
                 &ev,
                 PlayerEvent::Position(_)
+                    | PlayerEvent::AudioProperty(_, _)
                     | PlayerEvent::Duration(_)
                     | PlayerEvent::FileLoaded
                     | PlayerEvent::EndOfFile
@@ -2292,6 +2353,10 @@ impl App {
                 (PlayState::Paused, false) => self.play_state = PlayState::Playing,
                 _ => {}
             },
+            PlayerEvent::AudioProperty(name, value) => {
+                if let Some(value) = value { self.audio_properties.insert(name, value); }
+                else { self.audio_properties.remove(&name); }
+            }
             PlayerEvent::Volume(v) => self.volume = v.round().clamp(0.0, 130.0) as u8,
             PlayerEvent::FileLoaded => {
                 self.play_state = PlayState::Playing;
@@ -2382,6 +2447,7 @@ impl App {
     }
 
     fn load_track(&mut self, id: &str, duration: Option<u32>) {
+        self.audio_properties.clear();
         self.want = Some(id.to_string());
         self.autoplay_seed = None;
         self.stream_cached = false;
@@ -2506,12 +2572,13 @@ impl App {
         if !self.resolving.insert(id.to_string()) {
             return;
         }
+        let account_epoch = self.account_epoch;
         let tx = self.tx.clone();
         let id = id.to_string();
         let audio = self.audio.clone();
         std::thread::spawn(move || {
             let result = player::resolve_stream(&id, &audio);
-            let _ = tx.send(AppEvent::Stream { id, result });
+            let _ = tx.send(AppEvent::Stream { account_epoch, id, result });
         });
     }
 
@@ -2745,6 +2812,7 @@ impl App {
     }
 
     fn stop_playback(&mut self) {
+        self.audio_properties.clear();
         self.want = None;
         self.autoplay_seed = None;
         self.stream_cached = false;
@@ -3046,16 +3114,43 @@ impl App {
         if self.syncing {
             return self.info("Already syncing\u{2026}");
         }
+        let arg = if arg.eq_ignore_ascii_case("helium") {
+            let Some(home) = dirs::home_dir() else {
+                return self.error("Cannot locate your home directory for Helium");
+            };
+            sync::helium_source(&home)
+        } else { arg };
+        if !sync::valid_browser_source(&arg) {
+            return self.error("Unsupported browser — use :sync helium or :sync chromium:<profile path>. Existing account unchanged.");
+        }
         self.use_browser(arg);
         self.start_sync(true);
     }
 
+    fn reset_account_streams(&mut self) {
+        self.account_epoch = self.account_epoch.wrapping_add(1);
+        self.streams.clear();
+        self.resolving.clear();
+        self.hover = None;
+        self.stream_cached = false;
+        player::reset_account_routes();
+    }
+
     fn use_browser(&mut self, browser: String) {
+        if !sync::valid_browser_source(&browser) {
+            return self.error("Unsupported browser — use :sync helium or :sync chromium:<profile path>. Existing account unchanged.");
+        }
+        let pending = self.want.clone();
+        self.reset_account_streams();
+        // Explicit browser selection wins over a stale cookies_file setting.
+        self.audio.cookies_file.clear();
+        self.audio.stream_cookies = true;
         self.audio.cookies_from_browser = browser.clone();
         if self.links.browser.as_deref() != Some(browser.as_str()) {
             self.links.browser = Some(browser);
             self.save_links();
         }
+        if let Some(id) = pending { self.resolve_stream(&id); }
     }
 
     fn logout(&mut self) {
@@ -3068,6 +3163,8 @@ impl App {
         if self.audio.cookies_from_browser == browser {
             self.audio.cookies_from_browser.clear();
         }
+        self.reset_account_streams();
+        if let Some(id) = self.want.clone() { self.resolve_stream(&id); }
         self.save_links();
         self.info(format!(
             "No longer using {} \u{2014} linked playlists stay",
@@ -3077,6 +3174,15 @@ impl App {
 
     fn on_synced(&mut self, manual: bool, report: sync::Report) {
         self.syncing = false;
+        let skipped = report.skipped.len();
+        let mut details: Vec<String> = report.skipped.iter()
+            .map(|(name, reason)| format!("Skipped {name}: {reason}")).collect();
+        if let Some(error) = &report.library_error { details.push(format!("Library: {error}")); }
+        for (name, result) in &report.lists {
+            if let Err(error) = result { details.push(format!("{name}: {error}")); }
+        }
+        self.sync_details = if details.is_empty() { "No sync errors.".into() }
+            else { details.join("\n\n").chars().filter(|c| !c.is_control() || *c == '\n').collect() };
         let via = report.detected.as_deref().map(sync::browser_label);
         if let Some(browser) = report.detected.clone() {
             self.use_browser(browser);
@@ -3131,15 +3237,15 @@ impl App {
                 self.sync_warned = true;
                 self.error(match synced + failed {
                     0 => e,
-                    _ => format!("Sync problem: {e} ({synced} synced, {failed} failed)"),
+                    _ => format!("Sync: {synced} synced, {skipped} skipped, {failed} failed (:sync-errors) — {e}"),
                 });
             }
             _ if manual || updated > 0 => self.info(match via {
                 Some(browser) => format!(
-                    "Signed in through {browser} \u{2014} synced {synced} playlists ({added} new); they stay up to date from now on"
+                    "Using {browser} \u{2014} synced {synced} playlists ({added} new, {skipped} skipped); they stay up to date from now on"
                 ),
                 None => format!(
-                    "Synced {synced} playlists with YouTube Music ({updated} updated, {added} new)"
+                    "Synced {synced} playlists with YouTube Music ({updated} updated, {added} new, {skipped} skipped)"
                 ),
             }),
             _ => {}
@@ -4365,6 +4471,7 @@ mod tests {
             }
             sync::Report {
                 links: found,
+                skipped: Vec::new(),
                 added: 0,
                 lists: lists
                     .into_iter()
@@ -4776,6 +4883,30 @@ mod tests {
         check_stream_cache(&mut app);
         check_autoplay(&mut app);
         check_playlist_sync(&mut app);
+        // Explicit profile selection overrides a stale file and rejects old jobs.
+        app.want = None;
+        let audio = app.audio.clone();
+        app.audio.cookies_file = "/stale/cookies.txt".into();
+        let before = app.audio.cookie_source();
+        let saved = app.links.clone();
+        app.use_browser("-errors".into());
+        assert_eq!(app.audio.cookie_source(), before);
+        assert_eq!(app.links, saved);
+        let old_epoch = app.account_epoch;
+        app.use_browser("chromium:/helium/Default".into());
+        assert!(app.audio.cookies_file.is_empty() && app.audio.stream_cookies);
+        assert_eq!(app.audio.cookie_source().as_deref(), Some("chromium:/helium/Default"));
+        app.on_event(AppEvent::Stream { account_epoch: old_epoch,
+            id: "stale0000000".into(), result: Ok("https://stale".into()) });
+        assert!(app.fresh_stream("stale0000000").is_none());
+        let before = app.links.clone();
+        app.run_command("sync-errors");
+        assert!(app.showing_sync_details && app.mode == Mode::Info);
+        assert_eq!(app.links, before);
+        app.key_info(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.logout();
+        app.audio = audio;
+
         check_likes(&mut app);
 
         let _ = std::fs::remove_dir_all(&dir);

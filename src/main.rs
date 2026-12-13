@@ -237,6 +237,18 @@ fn show_sixel(image: Option<app::SixelImage>, shown: Option<u64>) -> Result<Opti
     Ok(Some(fingerprint))
 }
 
+// Write graphics only after ratatui has finished positioning and flushing text.
+// Absolute positioning per row prevents escape payload width from affecting UI text.
+fn show_kitty_rows(rows: &[app::SixelImage]) -> Result<()> {
+    if rows.is_empty() { return Ok(()); }
+    let mut out = io::stdout().lock();
+    for row in rows {
+        queue!(out, MoveTo(row.x, row.y), Print(&row.data))?;
+    }
+    out.flush()?;
+    Ok(())
+}
+
 fn event_loop(
     terminal: &mut DefaultTerminal,
     app: &mut App,
@@ -248,11 +260,13 @@ fn event_loop(
         let current = (app.screen_key(), terminal.size()?);
         if current != screen {
             terminal.clear()?;
+            app.refresh_cover_protocol();
             screen = current;
             shown_sixel = None;
         }
         terminal.draw(|f| ui::draw(f, app))?;
         shown_sixel = show_sixel(app.sixel.take(), shown_sixel)?;
+        show_kitty_rows(&std::mem::take(&mut app.kitty_rows))?;
 
         if event::poll(Duration::from_millis(100))? {
             if let Event::Key(key) = event::read()? {

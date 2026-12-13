@@ -70,6 +70,8 @@ pub enum Command {
     /* nothing, a browser name, or a playlist URL */
     Sync(Option<String>),
     Logout,
+    SyncErrors,
+    AudioInfo,
     Autoplay(Option<bool>),
     Help,
 }
@@ -122,6 +124,8 @@ pub const COMMAND_NAMES: &[&str] = &[
     "sync",
     "login",
     "logout",
+    "sync-errors",
+    "audio",
     "autoplay",
     "help",
 ];
@@ -201,7 +205,7 @@ pub fn parse(line: &str) -> Result<Option<Command>, String> {
         return Ok(None);
     }
     let end = line
-        .find(|c: char| !(c.is_ascii_alphabetic() || c == '!'))
+        .find(|c: char| !(c.is_ascii_alphabetic() || c == '!' || c == '-'))
         .unwrap_or(line.len());
     let (name, rest) = line.split_at(end);
     let rest = rest.trim();
@@ -311,6 +315,8 @@ pub fn parse(line: &str) -> Result<Option<Command>, String> {
         "unlink" | "unfollow" => Unlink(name_arg(arg, "unlink")?),
         "sync" | "login" => Sync(Some(unquote(arg).to_string()).filter(|a| !a.is_empty())),
         "logout" => Logout,
+        "sync-errors" => SyncErrors,
+        "audio" => AudioInfo,
         "autoplay" | "auto" => Autoplay(match arg.to_ascii_lowercase().as_str() {
             "" | "toggle" => None,
             "on" | "yes" | "true" | "1" => Some(true),
@@ -326,6 +332,14 @@ pub fn parse(line: &str) -> Result<Option<Command>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hyphenated_sync_errors_is_not_a_browser_selection() {
+        assert_eq!(parse(":sync-errors"), Ok(Some(Command::SyncErrors)));
+        assert_eq!(parse(":audio"), Ok(Some(Command::AudioInfo)));
+        assert_eq!(parse("sync helium"), Ok(Some(Command::Sync(Some("helium".into())))));
+        assert!(parse("sync-unknown").is_err());
+    }
 
     #[test]
     fn search_variants() {

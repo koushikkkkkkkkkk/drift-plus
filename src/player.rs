@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
@@ -120,6 +121,7 @@ pub enum PlayerEvent {
     Duration(Option<f64>),
     Paused(bool),
     Volume(f64),
+    AudioProperty(String, Option<String>),
     FileLoaded,
     EndOfFile,
     LoadError(String),
@@ -212,6 +214,9 @@ impl Player {
             (2, "duration"),
             (3, "pause"),
             (4, "volume"),
+            (5, "audio-codec-name"),
+            (6, "audio-bitrate"),
+            (7, "audio-params/samplerate"),
         ] {
             player.send(json!(["observe_property", id, prop]))?;
         }
@@ -366,6 +371,22 @@ impl Route {
     }
 }
 
+pub fn reset_account_routes() {
+    GOOD_ROUTE.store(NO_ROUTE, Ordering::Relaxed);
+    if let Ok(mut cache) = url_cache().lock() { cache.clear(); }
+}
+
+// Never reuse anonymous URLs or in-flight lookups for a different account/config.
+fn stream_key(id: &str, audio: &Audio) -> String {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    audio.cookie_source().hash(&mut hash);
+    audio.stream_cookies.hash(&mut hash);
+    audio.player_client.hash(&mut hash);
+    audio.stream_client.hash(&mut hash);
+    audio.ytdlp_args.hash(&mut hash);
+    format!("{id}:{:x}", hash.finish())
+}
+
 fn has_cookies(audio: &Audio) -> bool {
     audio.cookie_file().is_some() || audio.cookies().is_some()
 }
@@ -462,7 +483,7 @@ fn try_routes<T>(
             Err(e) => {
                 let stop = is_final(&e);
                 /* the bot check is the answer worth showing: it can be acted on */
-                if shown.as_deref().is_none_or(|s| !is_bot_wall(s) && is_bot_wall(&e)) {
+                if route == Route::Cookies || shown.as_deref().is_none_or(|s| !is_bot_wall(s) && is_bot_wall(&e)) {
                     shown = Some(e);
                 }
                 if stop {
@@ -712,7 +733,7 @@ fn url_cache() -> &'static UrlCache {
 }
 
 pub fn invalidate_stream(id: &str) {
-    if let Ok(mut cache) = url_cache().lock() { cache.remove(id); }
+    if let Ok(mut cache) = url_cache().lock() { cache.retain(|key, _| key != id && !key.starts_with(&format!("{id}:"))); }
 }
 
 fn cache_get(id: &str) -> Option<Stream> {
@@ -760,14 +781,15 @@ impl Drop for Inflight {
 /// Resolve a playable stream for `id`, reusing a cached URL or an in-flight
 /// resolve (e.g. the prefetcher's) when there is one.
 pub fn resolve_stream(id: &str, audio: &Audio) -> Result<Stream, String> {
+    let key = stream_key(id, audio);
     let started = Instant::now();
     loop {
-        if let Some(stream) = cache_get(id) {
+        if let Some(stream) = cache_get(&stream_key(id, audio)) {
             return Ok(stream);
         }
-        if let Some(_claim) = Inflight::begin(id) {
+        if let Some(_claim) = Inflight::begin(&key) {
             let stream = resolve_uncached(id, audio)?;
-            cache_put(id, stream.clone(), URL_TTL);
+            cache_put(&key, stream.clone(), URL_TTL);
             return Ok(stream);
         }
         if started.elapsed() > Duration::from_secs(60) {
@@ -779,7 +801,7 @@ pub fn resolve_stream(id: &str, audio: &Audio) -> Result<Stream, String> {
 
 /// Resolve `id` into the cache ahead of time. Errors are left for the real play to report.
 pub fn warm_stream(id: &str, audio: &Audio) {
-    if cache_get(id).is_none() {
+    if cache_get(&stream_key(id, audio)).is_none() {
         let _ = resolve_stream(id, audio);
     }
 }
@@ -788,7 +810,9 @@ pub fn warm_stream(id: &str, audio: &Audio) {
 /// ad, so it avoids the `available_at` wait of the default clients.
 fn resolve_uncached(id: &str, audio: &Audio) -> Result<Stream, String> {
     with_routes(audio, |route| {
-        let configured = audio.stream_client();
+        // Anonymous client overrides (notably visionos/android) must not leak
+        // into the account route; let yt-dlp choose an authenticated client.
+        let configured = if route == Route::Cookies { None } else { audio.stream_client() };
         let clients = if route != Route::Plain || !audio.player_client.trim().is_empty() {
             vec![configured]
         } else {
@@ -907,6 +931,12 @@ fn parse_event(v: &Value) -> Option<PlayerEvent> {
                 "pause" => Some(PlayerEvent::Paused(
                     data.and_then(Value::as_bool).unwrap_or(false),
                 )),
+                "audio-codec-name" | "audio-bitrate" | "audio-params/samplerate" => {
+                    let name = v.get("name")?.as_str()?.to_string();
+                    let value = data.and_then(|d| d.as_str().map(str::to_string)
+                        .or_else(|| d.as_f64().filter(|v| v.is_finite() && *v > 0.0).map(|n| n.to_string())));
+                    Some(PlayerEvent::AudioProperty(name, value))
+                }
                 "volume" => data.and_then(Value::as_f64).map(PlayerEvent::Volume),
                 _ => None,
             }
@@ -942,6 +972,31 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn audio_properties_allow_unavailable_values() {
+        let event = parse_event(&json!({"event":"property-change", "name":"audio-bitrate", "data":256000}));
+        assert!(matches!(event, Some(PlayerEvent::AudioProperty(name, Some(value))) if name == "audio-bitrate" && value == "256000"));
+        assert!(matches!(parse_event(&json!({"event":"property-change", "name":"audio-bitrate"})),
+            Some(PlayerEvent::AudioProperty(_, None))));
+    }
+
+    #[test]
+    fn stream_cache_keys_separate_accounts_and_client_settings() {
+        let plain = Audio::default();
+        let mut signed = plain.clone();
+        signed.cookies_from_browser = "chromium:/helium/Default".into();
+        signed.stream_cookies = true;
+        assert_ne!(stream_key("abc", &plain), stream_key("abc", &signed));
+        let first = stream_key("abc", &signed);
+        signed.cookies_from_browser = "chromium:/helium/Profile 1".into();
+        assert_ne!(first, stream_key("abc", &signed));
+        signed.stream_client = "visionos".into();
+        let cmd = stream_command_for_route("abc", &signed, Route::Cookies, None);
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+        assert!(args.iter().any(|a| a == "--cookies-from-browser"));
+        assert!(!args.iter().any(|a| a.contains("visionos")));
+    }
+
     #[test]
     fn output_with_timeout_captures_both_streams() {
         let out = output_with_timeout(

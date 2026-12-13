@@ -96,6 +96,7 @@ pub struct Report {
     /* the links after library discovery */
     pub links: Links,
     pub added: usize,
+    pub skipped: Vec<(String, String)>,
     pub lists: Vec<(String, Result<Vec<Track>, String>)>,
     pub library_error: Option<String>,
     /* the browser a search for a signed-in one settled on */
@@ -132,6 +133,17 @@ const FIREFOX_FORKS: [&str; 10] = [
     "AppData/Roaming/librewolf/Profiles",
 ];
 
+/// Reject invalid browser names before they can replace a working account.
+pub fn valid_browser_source(source: &str) -> bool {
+    let name = source.split([':', '+']).next().unwrap_or("");
+    BROWSERS.contains(&name) || name == "safari"
+}
+
+/// Helium uses Chromium's cookie format, but a different user-data directory.
+pub fn helium_source(home: &std::path::Path) -> String {
+    format!("chromium:{}", home.join(".config/net.imput.helium/Default").display())
+}
+
 /// Every browser worth asking, given the home directory.
 pub fn browser_candidates(home: Option<&std::path::Path>) -> Vec<String> {
     let mut list: Vec<String> = BROWSERS.iter().map(|b| b.to_string()).collect();
@@ -139,6 +151,9 @@ pub fn browser_candidates(home: Option<&std::path::Path>) -> Vec<String> {
         list.push("safari".into());
     }
     if let Some(home) = home {
+        if home.join(".config/net.imput.helium").is_dir() {
+            list.insert(0, helium_source(home));
+        }
         for dir in FIREFOX_FORKS {
             let path = home.join(dir);
             if path.is_dir() {
@@ -153,6 +168,9 @@ pub fn browser_candidates(home: Option<&std::path::Path>) -> Vec<String> {
 pub fn browser_label(source: &str) -> String {
     if source.starts_with("file:") {
         return "cookies file".into();
+    }
+    if source.starts_with("chromium:") && source.contains("net.imput.helium") {
+        return "Helium".into();
     }
     match source.split_once(':') {
         Some((_, path)) => FIREFOX_FORKS
@@ -198,21 +216,29 @@ pub fn sync_with(
         Some(Err(error)) => library_error = Some(error),
         None => {}
     }
+    let mut skipped = Vec::new();
     let lists = links
         .links
         .iter()
-        .map(|(name, id)| {
+        .filter_map(|(name, id)| {
             let result = fetch(id).and_then(|tracks| match tracks.is_empty() {
                 true => Err("YouTube returned no songs".to_string()),
                 false => Ok(tracks),
             });
-            (name.clone(), result)
+            if let Err(error) = &result {
+                if id.starts_with("RD") && error.to_ascii_lowercase().contains("playlist type is unviewable") {
+                    skipped.push((name.clone(), "Generated Mix unsupported by yt-dlp; saved tracks kept".into()));
+                    return None;
+                }
+            }
+            Some((name.clone(), result))
         })
         .collect();
     Report {
         links,
         added,
         lists,
+        skipped,
         library_error,
         detected: None,
     }
@@ -259,6 +285,41 @@ mod tests {
 
     fn pair(id: &str, title: &str) -> (String, String) {
         (id.to_string(), title.to_string())
+    }
+
+    #[test]
+    fn unsupported_mixes_are_skipped_but_missing_playlists_still_fail() {
+        let mut links = Links::default();
+        links.links.insert("Mix".into(), "RDabc".into());
+        links.links.insert("jazz".into(), "PLjazz".into());
+        let report = sync_with(links.clone(), &BTreeSet::new(), None, |id| {
+            Err(if id.starts_with("RD") { "This playlist type is unviewable." }
+                else { "The playlist does not exist." }.into())
+        });
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.lists.len(), 1);
+        assert_eq!(report.lists[0].0, "jazz");
+        assert!(report.lists[0].1.is_err());
+        assert_eq!(report.links, links);
+    }
+
+    #[test]
+    fn validates_browser_sources_without_rejecting_custom_profiles() {
+        assert!(valid_browser_source("chromium:~/.config/net.imput.helium/Default"));
+        assert!(valid_browser_source("chrome+gnomekeyring:Profile 1"));
+        assert!(!valid_browser_source("-errors"));
+        assert!(!valid_browser_source("/home/user/profile"));
+    }
+
+    #[test]
+    fn helium_is_detected_before_unrelated_browser_sessions() {
+        let home = std::env::temp_dir().join(format!("helium-detect-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".config/net.imput.helium/Default")).unwrap();
+        let candidates = browser_candidates(Some(&home));
+        assert_eq!(candidates[0], helium_source(&home));
+        assert!(candidates[0].ends_with("net.imput.helium/Default"));
+        assert_eq!(browser_label(&candidates[0]), "Helium");
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

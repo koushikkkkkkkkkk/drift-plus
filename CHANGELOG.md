@@ -44,3 +44,32 @@ Changes to drift. Loosely follows [Keep A Changelog](https://keepachangelog.com/
 # New Contributors
 - [@pnlt](https://github.com/pnlt) in [#6](https://github.com/socatlolmeow/drift/pull/6).
  
+
+### Cover viewer fixes
+
+- Re-upload cover graphics after clearing the terminal on view changes/resizes.
+- Fall back to the next thumbnail when a candidate is corrupt or a tiny YouTube placeholder.
+
+- Kitty: extract raw upload/placeholder rows from the text buffer and write them
+  after the text frame using absolute coordinates. This keeps graphics escape
+  payloads out of ratatui's text-width/diff accounting.
+
+### Helium/account sync and playback
+
+- Detect Helium's user-data directory and add `:sync helium`.
+- Remember explicit browser choice across restarts, override stale cookie files,
+  and prefer authenticated playback after browser selection.
+- Extract account playlists through yt-dlp first; time out library subprocesses.
+- Partition URL/in-flight caches by account/client settings, reject old account
+  stream events, reset app caches and route preferences on account changes.
+- Keep anonymous client overrides out of cookie-based streaming and prefer the
+  authenticated failure message; show sync counts before potentially long errors.
+
+- Fix `:sync-errors` being misparsed as `:sync -errors`, which could replace
+  the remembered browser with an unsupported name. Validate browser selectors
+  before changing account state and discard invalid remembered selections.
+
+- Helium shortcut now targets the verified `Default` profile.
+- Unsupported generated Mixes are reported as skipped while saved tracks/links
+  are retained; ordinary missing playlists remain errors.
+- Add `:audio` input codec/bitrate/sample-rate readout from mpv properties.
