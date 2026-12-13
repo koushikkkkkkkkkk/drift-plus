@@ -2086,9 +2086,9 @@ impl App {
 
     fn start_search(&mut self, query: String) {
         self.spawn_loader(
-            format!("Search: {query}"),
+            format!("Search (Songs + YouTube): {query}"),
             format!("Searching \u{201c}{query}\u{201d}"),
-            move || ytmusic::search_page(&query),
+            move || ytmusic::mixed_search(&query),
         );
     }
 
@@ -3924,6 +3924,7 @@ mod tests {
 
     fn track(id: &str, title: &str) -> Track {
         Track {
+            source: None,
             id: id.into(),
             title: title.into(),
             artist: "Artist".into(),

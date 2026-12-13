@@ -514,6 +514,7 @@ mod tests {
 
     fn track(artist: &str, title: &str) -> Track {
         Track {
+            source: None,
             id: "dQw4w9WgXcQ".into(),
             title: title.into(),
             artist: artist.into(),

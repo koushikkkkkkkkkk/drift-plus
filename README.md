@@ -519,3 +519,13 @@ route. This requires `yt-dlp` and returns up to 25 results; uploader metadata ma
 not identify the actual artist. Normal Songs search is unchanged. This is the
 first testing step before combined, source-tagged search results. Search does
 not bypass unavailable, private, or region-restricted uploads.
+
+### Combined search
+
+Normal search now queries Songs and YouTube uploads in parallel and interleaves
+results. `[Song]` and `[YouTube]` appear before titles in track tables, identifying
+the search source rather than verifying an upload's authenticity. Duplicate video
+IDs keep Songs metadata. If either source fails, results from the other are kept.
+Songs continuation pages remain available; YouTube contributes up to 25 uploads
+per query. `:youtube <query>` still searches only YouTube. Source tags survive
+saving/queueing without modifying titles; older saved tracks remain untagged.

@@ -265,7 +265,7 @@ fn track_rows<'a>(
                 Cell::from(marker),
                 heart_cell(liked, &t.id),
                 Cell::from(format!("{:>3}", i + 1)).style(dim()),
-                Cell::from(t.title.as_str()),
+                Cell::from(t.display_title()),
                 Cell::from(t.artist.as_str()),
             ];
             if show_album {
@@ -511,7 +511,7 @@ fn draw_history(f: &mut Frame, app: &mut App, area: Rect, most_played: bool) {
             Cell::from(marker),
             heart_cell(&liked, &track.id),
             Cell::from(format!("{:>3}", i + 1)).style(dim()),
-            Cell::from(track.title.as_str()),
+            Cell::from(track.display_title()),
             Cell::from(track.artist.as_str()),
         ];
         if show_album {
@@ -2689,6 +2689,7 @@ mod tests {
     fn check_artwork_layout(app: &mut App) {
         app.status = None;
         app.queue = vec![Track {
+            source: None,
             id: "aaaaaaaaaaa".into(),
             title: "Cover Song".into(),
             artist: "First Artist & Second Artist".into(),
@@ -2887,6 +2888,7 @@ mod tests {
         let mut app = App::new(tx);
         app.store.playlists.clear();
         let t = |id: &str, title: &str| Track {
+            source: None,
             id: id.into(),
             title: title.into(),
             artist: "Someone".into(),
@@ -2929,6 +2931,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         let mut app = App::new(tx);
         let t = |id: &str, title: &str| Track {
+            source: None,
             id: id.into(),
             title: title.into(),
             artist: "Someone".into(),

@@ -248,6 +248,7 @@ mod tests {
     #[test]
     fn merge_keeps_other_instances_changes() {
         let t = |id: &str| Track {
+            source: None,
             id: id.into(),
             title: "T".into(),
             artist: "A".into(),
@@ -274,6 +275,7 @@ mod tests {
 
     fn track(id: &str) -> Track {
         Track {
+            source: None,
             id: id.into(),
             title: "T".into(),
             artist: "A".into(),

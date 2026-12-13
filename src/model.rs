@@ -1,7 +1,15 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrackSource {
+    Song,
+    YouTube,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Track {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TrackSource>,
     pub id: String,
     pub title: String,
     pub artist: String,
@@ -15,6 +23,14 @@ pub struct Track {
 }
 
 impl Track {
+    pub fn display_title(&self) -> String {
+        match self.source {
+            Some(TrackSource::Song) => format!("[Song] {}", self.title),
+            Some(TrackSource::YouTube) => format!("[YouTube] {}", self.title),
+            None => self.title.clone(),
+        }
+    }
+
     pub fn url(&self) -> String {
         format!("https://music.youtube.com/watch?v={}", self.id)
     }
@@ -185,6 +201,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn source_is_backward_compatible_and_round_trips() {
+        let mut track: Track = serde_json::from_str(
+            r#"{"id":"abcdefghijk","title":"Title","artist":"Artist"}"#,
+        ).unwrap();
+        assert_eq!(track.source, None);
+        assert_eq!(track.display_title(), "Title");
+        track.source = Some(TrackSource::YouTube);
+        let saved = serde_json::to_string(&track).unwrap();
+        assert_eq!(serde_json::from_str::<Track>(&saved).unwrap(), track);
+        assert_eq!(track.title, "Title");
+    }
+
+    #[test]
     fn clock_parsing() {
         assert_eq!(parse_clock("3:45"), Some(225.0));
         assert_eq!(parse_clock("1:02:03"), Some(3723.0));
@@ -234,6 +263,7 @@ mod tests {
     #[test]
     fn artist_names_prefers_structured_list() {
         let mut t = Track {
+            source: None,
             id: "abcdefghijk".into(),
             title: "T".into(),
             artist: "Blood, Sweat & Tears".into(),

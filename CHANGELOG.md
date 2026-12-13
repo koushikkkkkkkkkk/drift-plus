@@ -76,3 +76,7 @@ Changes to drift. Loosely follows [Keep A Changelog](https://keepachangelog.com/
 
 - Add explicit `:youtube <query>` upload search for testing broader coverage;
   keep normal Songs search unchanged.
+
+- Search Songs and YouTube uploads concurrently, interleave and deduplicate by
+  video ID, and show persistent source tags before track-table titles. Keep
+  Songs metadata for duplicates and tolerate either source failing.

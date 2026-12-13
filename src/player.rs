@@ -962,6 +962,7 @@ mod tests {
 
     fn download_test_track() -> crate::model::Track {
         crate::model::Track {
+            source: None,
             id: "dQw4w9WgXcQ".into(),
             title: "Song".into(),
             artist: "Artist".into(),
