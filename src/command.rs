@@ -70,6 +70,7 @@ pub enum Command {
     /* nothing, a browser name, or a playlist URL */
     Sync(Option<String>),
     Logout,
+    SyncErrors,
     Autoplay(Option<bool>),
     Help,
 }
@@ -122,6 +123,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "sync",
     "login",
     "logout",
+    "sync-errors",
     "autoplay",
     "help",
 ];
@@ -311,6 +313,7 @@ pub fn parse(line: &str) -> Result<Option<Command>, String> {
         "unlink" | "unfollow" => Unlink(name_arg(arg, "unlink")?),
         "sync" | "login" => Sync(Some(unquote(arg).to_string()).filter(|a| !a.is_empty())),
         "logout" => Logout,
+        "sync-errors" => SyncErrors,
         "autoplay" | "auto" => Autoplay(match arg.to_ascii_lowercase().as_str() {
             "" | "toggle" => None,
             "on" | "yes" | "true" | "1" => Some(true),

@@ -491,3 +491,7 @@ Helium command rather than using anonymous InnerTube results first. Sync continu
 past individual failures and now displays success/failure counts before the error.
 A sync success is not a Premium playback test. Keep yt-dlp and its required
 JavaScript runtime current if YouTube requests a challenge solver.
+
+Use `:sync-errors` to view complete errors from the latest sync in a wrapped,
+scrollable dialog (`j`/`k` to scroll, any other key to close). Reports stay in
+memory; cookie values are not requested or printed by this feature.

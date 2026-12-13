@@ -326,6 +326,9 @@ pub struct App {
     cmd_cycle: Option<String>,
     pub artist_opts: Vec<String>,
     pub info_track: Option<Track>,
+    pub sync_details: String,
+    pub showing_sync_details: bool,
+    pub sync_details_scroll: u16,
     pub artist_sel: usize,
     pub picks: Vec<Collection>,
     pub pick_sel: usize,
@@ -472,6 +475,9 @@ impl App {
             cmd_cycle: None,
             artist_opts: Vec::new(),
             info_track: None,
+            sync_details: "No sync completed yet.".into(),
+            showing_sync_details: false,
+            sync_details_scroll: 0,
             artist_sel: 0,
             picks: Vec::new(),
             pick_sel: 0,
@@ -1290,7 +1296,21 @@ impl App {
         self.mode = Mode::Help;
     }
 
-    fn key_info(&mut self, _key: KeyEvent) {
+    fn key_info(&mut self, key: KeyEvent) {
+        if self.showing_sync_details {
+            match key.code {
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.sync_details_scroll = self.sync_details_scroll.saturating_add(1);
+                    return;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.sync_details_scroll = self.sync_details_scroll.saturating_sub(1);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.showing_sync_details = false;
         self.mode = Mode::Normal;
         self.info_track = None;
     }
@@ -1698,6 +1718,11 @@ impl App {
             Command::Sync(None) => self.start_sync(true),
             Command::Sync(Some(arg)) => self.sync_with_arg(arg),
             Command::Logout => self.logout(),
+            Command::SyncErrors => {
+                self.showing_sync_details = true;
+                self.sync_details_scroll = 0;
+                self.mode = Mode::Info;
+            },
             Command::Autoplay(on) => {
                 self.autoplay = on.unwrap_or(!self.autoplay);
                 if !self.autoplay {
@@ -3118,6 +3143,13 @@ impl App {
 
     fn on_synced(&mut self, manual: bool, report: sync::Report) {
         self.syncing = false;
+        let mut details = Vec::new();
+        if let Some(error) = &report.library_error { details.push(format!("Library: {error}")); }
+        for (name, result) in &report.lists {
+            if let Err(error) = result { details.push(format!("{name}: {error}")); }
+        }
+        self.sync_details = if details.is_empty() { "No sync errors.".into() }
+            else { details.join("\n\n").chars().filter(|c| !c.is_control() || *c == '\n').collect() };
         let via = report.detected.as_deref().map(sync::browser_label);
         if let Some(browser) = report.detected.clone() {
             self.use_browser(browser);
@@ -3172,7 +3204,7 @@ impl App {
                 self.sync_warned = true;
                 self.error(match synced + failed {
                     0 => e,
-                    _ => format!("Sync: {synced} synced, {failed} failed — {e}"),
+                    _ => format!("Sync: {synced} synced, {failed} failed (:sync-errors) — {e}"),
                 });
             }
             _ if manual || updated > 0 => self.info(match via {

@@ -1733,6 +1733,16 @@ fn draw_toast(f: &mut Frame, app: &App, body: Rect) {
 }
 
 fn draw_info(f: &mut Frame, app: &App, area: Rect) {
+    if app.showing_sync_details {
+        let popup = area.inner(Margin::new(2, 1));
+        let block = Block::bordered().title(" Sync errors · j/k scroll · any other key closes ");
+        let inner = block.inner(popup);
+        f.render_widget(Clear, popup);
+        f.render_widget(block, popup);
+        f.render_widget(Paragraph::new(app.sync_details.as_str())
+            .wrap(Wrap { trim: false }).scroll((app.sync_details_scroll, 0)), inner);
+        return;
+    }
     let Some(t) = &app.info_track else {
         return;
     };
