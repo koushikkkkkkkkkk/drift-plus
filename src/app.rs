@@ -585,7 +585,13 @@ impl App {
         }
         /* the browser an earlier :sync settled on stands in for the config */
         if let Some(browser) = app.links.browser.clone() {
-            app.use_browser(browser);
+            if sync::valid_browser_source(&browser) {
+                app.use_browser(browser);
+            } else {
+                app.links.browser = None;
+                app.save_links();
+                app.error("Discarded an invalid saved browser selection. Run :sync helium to select your account again.");
+            }
         }
         if yt.sync && !cfg!(test) {
             app.start_sync(false);
@@ -3095,6 +3101,9 @@ impl App {
             };
             sync::helium_source(&home)
         } else { arg };
+        if !sync::valid_browser_source(&arg) {
+            return self.error("Unsupported browser — use :sync helium or :sync chromium:<profile path>. Existing account unchanged.");
+        }
         self.use_browser(arg);
         self.start_sync(true);
     }
@@ -3109,6 +3118,9 @@ impl App {
     }
 
     fn use_browser(&mut self, browser: String) {
+        if !sync::valid_browser_source(&browser) {
+            return self.error("Unsupported browser — use :sync helium or :sync chromium:<profile path>. Existing account unchanged.");
+        }
         let pending = self.want.clone();
         self.reset_account_streams();
         // Explicit browser selection wins over a stale cookies_file setting.
@@ -4853,6 +4865,11 @@ mod tests {
         app.want = None;
         let audio = app.audio.clone();
         app.audio.cookies_file = "/stale/cookies.txt".into();
+        let before = app.audio.cookie_source();
+        let saved = app.links.clone();
+        app.use_browser("-errors".into());
+        assert_eq!(app.audio.cookie_source(), before);
+        assert_eq!(app.links, saved);
         let old_epoch = app.account_epoch;
         app.use_browser("chromium:/helium/Default".into());
         assert!(app.audio.cookies_file.is_empty() && app.audio.stream_cookies);
@@ -4860,6 +4877,11 @@ mod tests {
         app.on_event(AppEvent::Stream { account_epoch: old_epoch,
             id: "stale0000000".into(), result: Ok("https://stale".into()) });
         assert!(app.fresh_stream("stale0000000").is_none());
+        let before = app.links.clone();
+        app.run_command("sync-errors");
+        assert!(app.showing_sync_details && app.mode == Mode::Info);
+        assert_eq!(app.links, before);
+        app.key_info(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         app.logout();
         app.audio = audio;
 

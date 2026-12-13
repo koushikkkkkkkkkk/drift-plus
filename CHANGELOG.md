@@ -64,3 +64,7 @@ Changes to drift. Loosely follows [Keep A Changelog](https://keepachangelog.com/
   stream events, reset app caches and route preferences on account changes.
 - Keep anonymous client overrides out of cookie-based streaming and prefer the
   authenticated failure message; show sync counts before potentially long errors.
+
+- Fix `:sync-errors` being misparsed as `:sync -errors`, which could replace
+  the remembered browser with an unsupported name. Validate browser selectors
+  before changing account state and discard invalid remembered selections.

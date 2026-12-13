@@ -203,7 +203,7 @@ pub fn parse(line: &str) -> Result<Option<Command>, String> {
         return Ok(None);
     }
     let end = line
-        .find(|c: char| !(c.is_ascii_alphabetic() || c == '!'))
+        .find(|c: char| !(c.is_ascii_alphabetic() || c == '!' || c == '-'))
         .unwrap_or(line.len());
     let (name, rest) = line.split_at(end);
     let rest = rest.trim();
@@ -329,6 +329,13 @@ pub fn parse(line: &str) -> Result<Option<Command>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hyphenated_sync_errors_is_not_a_browser_selection() {
+        assert_eq!(parse(":sync-errors"), Ok(Some(Command::SyncErrors)));
+        assert_eq!(parse("sync helium"), Ok(Some(Command::Sync(Some("helium".into())))));
+        assert!(parse("sync-unknown").is_err());
+    }
 
     #[test]
     fn search_variants() {

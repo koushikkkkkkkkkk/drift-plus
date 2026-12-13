@@ -132,6 +132,12 @@ const FIREFOX_FORKS: [&str; 10] = [
     "AppData/Roaming/librewolf/Profiles",
 ];
 
+/// Reject invalid browser names before they can replace a working account.
+pub fn valid_browser_source(source: &str) -> bool {
+    let name = source.split([':', '+']).next().unwrap_or("");
+    BROWSERS.contains(&name) || name == "safari"
+}
+
 /// Helium uses Chromium's cookie format, but a different user-data directory.
 pub fn helium_source(home: &std::path::Path) -> String {
     format!("chromium:{}", home.join(".config/net.imput.helium").display())
@@ -270,6 +276,14 @@ mod tests {
 
     fn pair(id: &str, title: &str) -> (String, String) {
         (id.to_string(), title.to_string())
+    }
+
+    #[test]
+    fn validates_browser_sources_without_rejecting_custom_profiles() {
+        assert!(valid_browser_source("chromium:~/.config/net.imput.helium/Default"));
+        assert!(valid_browser_source("chrome+gnomekeyring:Profile 1"));
+        assert!(!valid_browser_source("-errors"));
+        assert!(!valid_browser_source("/home/user/profile"));
     }
 
     #[test]
