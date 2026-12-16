@@ -257,6 +257,46 @@ pub fn run(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn parse_wire_request(bytes: &[u8]) -> Result<Request> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let mut client = TcpStream::connect(listener.local_addr()?)?;
+        client.write_all(bytes)?;
+        client.shutdown(std::net::Shutdown::Write)?;
+        let (mut server, _) = listener.accept()?;
+        server.set_read_timeout(Some(Duration::from_secs(1)))?;
+        read_request(&mut server)
+    }
+
+    #[test]
+    fn bounded_http_parser_rejects_ambiguous_and_oversized_requests() {
+        let request = parse_wire_request(b"POST /callback HTTP/1.1\r\nHost: 127.0.0.1:1\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+        assert_eq!(request.body, b"{}");
+        for bytes in [
+            b"POST /callback HTTP/1.1\r\nContent-Length: 2\r\ncontent-length: 3\r\n\r\n{}".as_slice(),
+            b"POST /callback HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n".as_slice(),
+            b"POST /callback HTTP/1.1\r\nContent-Length: 999999\r\n\r\n".as_slice(),
+            b"POST /callback HTTP/1.1\r\nContent-Length: 4\r\n\r\n{}".as_slice(),
+        ] {
+            assert!(parse_wire_request(bytes).is_err());
+        }
+        let oversized = format!("GET / HTTP/1.1\r\nX-Padding: {}", "x".repeat(HEADER_LIMIT));
+        assert!(parse_wire_request(oversized.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn login_page_escapes_developer_token_and_random_states_differ() {
+        let a = random_state().unwrap();
+        let b = random_state().unwrap();
+        assert_eq!(a.len(), 64);
+        assert_ne!(a, b);
+        assert!(a.bytes().all(|b| b.is_ascii_hexdigit()));
+        let page = include_str!("apple/login.html")
+            .replace("__DEVELOPER_TOKEN__", &script_string("</script>"))
+            .replace("__STATE__", &script_string(&a));
+        assert!(!page.contains("__DEVELOPER_TOKEN__"));
+        assert!(page.contains("\\u003c/script\\u003e"));
+    }
+
     #[test]
     fn inline_script_values_cannot_close_script() {
         assert!(!script_string("</script><script>&").contains('<'));
