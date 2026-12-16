@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<title>Drift+ · Apple Music</title>
+<style>body{font:18px system-ui;background:#111;color:#eee;max-width:40em;margin:4em auto;padding:1em}button{font:inherit;padding:.7em}</style>
+<h1>Connect Apple Music to Drift+</h1>
+<p>Sign in with Apple in the authorization window. Drift+ never asks for your Apple password.</p>
+<button id="connect" disabled>Loading MusicKit…</button><p id="status"></p>
+<script>
+const developerToken = __DEVELOPER_TOKEN__;
+const callbackState = __STATE__;
+const button = document.getElementById('connect');
+const status = document.getElementById('status');
+document.addEventListener('musickitloaded', async () => {
+  try {
+    await MusicKit.configure({developerToken, app:{name:'Drift+',build:'experimental'}});
+    button.disabled = false; button.textContent = 'Sign in with Apple';
+  } catch (_) { status.textContent = 'MusicKit initialization failed. Check your developer token.'; }
+});
+button.onclick = async () => {
+  button.disabled = true;
+  try {
+    const userToken = await MusicKit.getInstance().authorize();
+    const response = await fetch('/callback', {method:'POST',
+      headers:{'Content-Type':'application/json','X-Drift-State':callbackState},
+      body:JSON.stringify({user_token:userToken})});
+    if (!response.ok) throw new Error('Callback failed');
+    status.textContent = 'Connected. Return to your terminal. You can close this page.';
+  } catch (_) {
+    status.textContent = 'Sign-in was cancelled or failed. Allow popups and retry; check the terminal for timeout.';
+    button.disabled = false;
+  }
+};
+</script>
+<script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js" onerror="document.getElementById('status').textContent='Unable to load Apple MusicKit.'"></script>
+</html>

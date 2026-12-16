@@ -530,3 +530,15 @@ IDs keep Songs metadata. If either source fails, results from the other are kept
 Songs continuation pages remain available; YouTube contributes up to 25 uploads
 per query. `:youtube <query>` still searches only YouTube. Source tags survive
 saving/queueing without modifying titles; older saved tracks remain untagged.
+
+### Experimental Apple Music foundation
+
+Interactive startup now offers a keyboard provider picker. Use
+`drift-plus youtube [query]` to go straight to the existing player.
+`drift-plus apple` opens experimental backend help; `apple login`, `apple status`,
+and `apple search <query>` provide a browser-authentication/catalog proof of concept.
+**Apple playback and Apple library support in the shared TUI are not implemented
+ yet.** Authentication requires our own MusicKit developer-token arrangement;
+it does not silently use vibez's broker or saved credentials. See
+[Apple Music milestone notes](docs/apple-music.md) for setup, limitations and
+security details. Existing unprefixed query arguments still search YouTube.

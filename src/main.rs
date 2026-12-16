@@ -1,4 +1,6 @@
 mod app;
+mod apple;
+mod provider;
 mod command;
 mod config;
 mod cover;
@@ -21,7 +23,7 @@ mod sys;
 mod ui;
 mod ytmusic;
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -47,7 +49,7 @@ struct Cli {
     #[arg(
         value_name = "QUERY",
         conflicts_with = "action",
-        help = "Start the player and run this search first"
+        help = "Optional youtube/apple provider prefix, followed by a search or Apple action"
     )]
     query: Vec<String>,
 
@@ -133,7 +135,7 @@ fn exit_code(result: Result<()>) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
 
     if let Some(shell) = cli.completions {
         clap_complete::generate(shell, &mut Cli::command(), "drift-plus", &mut io::stdout());
@@ -160,6 +162,22 @@ fn main() -> ExitCode {
     }
     if cli.lastfm_logout {
         return exit_code(lastfm::logout());
+    }
+
+    let selected = match provider::take_provider(&mut cli.query) {
+        Some(provider) => Some(provider),
+        None if cli.query.is_empty() && io::stdin().is_terminal() && io::stdout().is_terminal() => {
+            match provider::choose() {
+                Ok(provider) => provider,
+                Err(e) => { eprintln!("Provider selection failed: {e:#}"); return ExitCode::FAILURE; }
+            }
+        }
+        None => Some(provider::Provider::YouTube),
+    };
+    match selected {
+        None => return ExitCode::SUCCESS,
+        Some(provider::Provider::Apple) => return exit_code(apple::run(&cli.query)),
+        Some(provider::Provider::YouTube) => {}
     }
 
     if setup::needed() {

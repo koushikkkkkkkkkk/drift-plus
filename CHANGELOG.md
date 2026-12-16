@@ -83,3 +83,8 @@ Changes to drift. Loosely follows [Keep A Changelog](https://keepachangelog.com/
 
 - Replace inline search-source tags with a fixed-width Source column (`SONG` /
   `YT`) for aligned, uncluttered titles in results, queue, and history tables.
+
+- Begin Apple Music milestone 1: keyboard provider picker, explicit `youtube` /
+  `apple` launch routing, loopback browser sign-in and catalog/account probes with
+  isolated restricted Unix credential storage. Requires a separately supplied
+  MusicKit developer token. Native Apple playback and shared Apple TUI are pending.
