@@ -29,6 +29,7 @@ mod tests {
 
     fn track(title: &str, artist: &str, album: Option<&str>) -> Track {
         Track {
+            source: None,
             id: "aaaaaaaaaaa".into(),
             title: title.into(),
             artist: artist.into(),

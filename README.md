@@ -510,3 +510,38 @@ While playing, run `:audio` for mpv's reported input codec, bitrate and sample r
 Missing values are shown as unavailable rather than inferred from Premium status.
 Bitrate may be an estimate and can vary for VBR audio. This readout does not
 measure Bluetooth LDAC bitrate, device output format, or certify Premium quality.
+
+### Broader YouTube search (testing)
+
+Use `:youtube Drake The Heart Part 6` to search YouTube uploads directly.
+Results appear under a `YouTube:` heading and play through the existing playback
+route. This requires `yt-dlp` and returns up to 25 results; uploader metadata may
+not identify the actual artist. Normal Songs search is unchanged. This is the
+first testing step before combined, source-tagged search results. Search does
+not bypass unavailable, private, or region-restricted uploads.
+
+### Combined search
+
+Normal search now queries Songs and YouTube uploads in parallel and interleaves
+results. A fixed-width Source column shows muted `SONG` or cyan `YT` before aligned
+titles in track tables, identifying
+the search source rather than verifying an upload's authenticity. Duplicate video
+IDs keep Songs metadata. If either source fails, results from the other are kept.
+Songs continuation pages remain available; YouTube contributes up to 25 uploads
+per query. `:youtube <query>` still searches only YouTube. Source tags survive
+saving/queueing without modifying titles; older saved tracks remain untagged.
+
+### Apple Music via vibez (Linux, experimental)
+
+Select Apple at startup or use `drift-plus apple` to control your installed,
+authenticated vibez release over MPRIS. Install `playerctl`; optionally install
+`tmux` and run `drift-plus apple start` for a managed background session.
+No separate developer token is required for this installed-release bridge.
+
+**This is a playback-control panel, not the completed shared Apple UI.** Search,
+playlist selection, queue editing and volume still happen in vibez. Space, n/p,
+arrows, s/r control playback from Drift+. See [helper setup](docs/vibez-helper.md).
+
+Use `drift-plus youtube [query]` to launch the existing player directly.
+Independent Rust MusicKit probes remain available under `drift-plus apple native`
+and require separate developer credentials; see [milestone notes](docs/apple-music.md).

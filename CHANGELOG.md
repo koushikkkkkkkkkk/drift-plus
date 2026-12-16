@@ -73,3 +73,23 @@ Changes to drift. Loosely follows [Keep A Changelog](https://keepachangelog.com/
 - Unsupported generated Mixes are reported as skipped while saved tracks/links
   are retained; ordinary missing playlists remain errors.
 - Add `:audio` input codec/bitrate/sample-rate readout from mpv properties.
+
+- Add explicit `:youtube <query>` upload search for testing broader coverage;
+  keep normal Songs search unchanged.
+
+- Search Songs and YouTube uploads concurrently, interleave and deduplicate by
+  video ID, and show persistent source tags before track-table titles. Keep
+  Songs metadata for duplicates and tolerate either source failing.
+
+- Replace inline search-source tags with a fixed-width Source column (`SONG` /
+  `YT`) for aligned, uncluttered titles in results, queue, and history tables.
+
+- Begin Apple Music milestone 1: keyboard provider picker, explicit `youtube` /
+  `apple` launch routing, loopback browser sign-in and catalog/account probes with
+  isolated restricted Unix credential storage. Requires a separately supplied
+  MusicKit developer token. Native Apple playback and shared Apple TUI are pending.
+
+- Add a Linux vibez MPRIS playback-control panel as the default Apple route,
+  with exact-player targeting, optional tmux launch/attach and no credential
+  copying. Search/library/queue editing remain in vibez; native Rust MusicKit
+  probes move under `apple native`. Read-only volume is explicitly unsupported.

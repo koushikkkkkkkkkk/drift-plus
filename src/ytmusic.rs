@@ -55,6 +55,44 @@ pub fn search_page(query: &str) -> Result<Page, String> {
     }
 }
 
+/// Search both catalogs concurrently; a failed source must not hide useful results.
+pub fn mixed_search(query: &str) -> Result<Page, String> {
+    let (songs, videos) = std::thread::scope(|scope| {
+        let songs = scope.spawn(|| search_innertube(query).map_err(|e| format!("{e:#}")));
+        let videos = youtube_search(query);
+        let songs = songs.join().unwrap_or_else(|_| Err("Songs search worker failed".into()));
+        (songs, videos)
+    });
+    combine_searches(songs, videos)
+}
+
+fn combine_searches(songs: Result<Page, String>, videos: Result<Page, String>) -> Result<Page, String> {
+    match (songs, videos) {
+        (Err(a), Err(b)) => Err(format!("Songs search failed ({a}); YouTube search failed ({b})")),
+        (Ok(page), Err(_)) | (Err(_), Ok(page)) => Ok(page),
+        (Ok(mut songs), Ok(videos)) => {
+            // Reserve every catalog ID before interleaving so even a lower-ranked
+            // Songs match wins over a higher-ranked duplicate YouTube upload.
+            let mut seen: std::collections::HashSet<String> =
+                songs.tracks.iter().map(|t| t.id.clone()).collect();
+            let mut uploads = videos.tracks.into_iter().filter(|t| seen.insert(t.id.clone()));
+            let mut tracks = Vec::new();
+            let mut song_ids = std::collections::HashSet::new();
+            for song in songs.tracks {
+                if song_ids.insert(song.id.clone()) {
+                    tracks.push(song);
+                    if let Some(upload) = uploads.next() {
+                        tracks.push(upload);
+                    }
+                }
+            }
+            tracks.extend(uploads);
+            songs.tracks = tracks;
+            Ok(songs)
+        }
+    }
+}
+
 pub fn search_more(token: &str) -> Result<Page, String> {
     let url = format!("{ENDPOINT}&ctoken={token}&continuation={token}");
     post(&url, json!({}))
@@ -199,7 +237,10 @@ fn search_innertube(query: &str) -> Result<Page> {
 
 fn page_from(v: &Value) -> Page {
     Page {
-        tracks: parse_search_response(v),
+        tracks: parse_search_response(v).into_iter().map(|mut track| {
+            track.source = Some(crate::model::TrackSource::Song);
+            track
+        }).collect(),
         next: find_continuation(v),
     }
 }
@@ -421,6 +462,7 @@ fn parse_item(item: &Value) -> Option<Track> {
         .cloned();
 
     Some(Track {
+        source: None,
         id: id.to_string(),
         title,
         artist,
@@ -553,6 +595,7 @@ fn parse_panel_item(item: &Value) -> Option<Track> {
         .and_then(parse_clock)
         .map(|s| s as u32);
     Some(Track {
+        source: None,
         id: id.to_string(),
         title,
         artist,
@@ -571,6 +614,17 @@ pub fn parse_radio_response(v: &Value) -> Vec<Track> {
         .filter_map(parse_panel_item)
         .filter(|t| seen.insert(t.id.clone()))
         .collect()
+}
+
+pub fn youtube_search(query: &str) -> Result<Page, String> {
+    ytdlp_search(query)
+        .map(|mut tracks| {
+            for track in &mut tracks {
+                track.source = Some(crate::model::TrackSource::YouTube);
+            }
+            Page::from(tracks)
+        })
+        .map_err(|e| format!("YouTube search failed: {e:#}"))
 }
 
 fn ytdlp_search(query: &str) -> Result<Vec<Track>> {
@@ -817,6 +871,7 @@ pub fn parse_ytdlp_lines(text: &str) -> Vec<Track> {
                 .unwrap_or_default();
             let duration = v.get("duration").and_then(Value::as_f64).map(|d| d as u32);
             Some(Track {
+                source: None,
                 id: id.to_string(),
                 title,
                 artist,
@@ -835,6 +890,49 @@ mod tests {
 
     fn run(text: &str) -> Value {
         json!({"text": {"runs": [{"text": text}]}})
+    }
+
+    fn search_track(id: &str, source: crate::model::TrackSource) -> Track {
+        Track {
+            source: Some(source), id: id.into(), title: id.into(),
+            artist: "Artist".into(), artists: Vec::new(), album: None, duration: None,
+        }
+    }
+
+    #[test]
+    fn mixed_search_interleaves_and_prefers_catalog_duplicates() {
+        use crate::model::TrackSource::{Song, YouTube};
+        let page = combine_searches(
+            Ok(Page { tracks: vec![search_track("a", Song), search_track("b", Song)],
+                next: Some("continuation".into()) }),
+            Ok(Page::from(vec![search_track("b", YouTube), search_track("c", YouTube),
+                search_track("c", YouTube), search_track("d", YouTube)])),
+        ).unwrap();
+        assert_eq!(page.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "c", "b", "d"]);
+        assert_eq!(page.tracks[2].source, Some(Song));
+        assert_eq!(page.next.as_deref(), Some("continuation"));
+        assert_eq!(page.tracks[0].source_label(), "SONG");
+        assert_eq!(page.tracks[1].source_label(), "YT");
+        assert_eq!(page.tracks[1].title, "c");
+    }
+
+    #[test]
+    fn mixed_search_survives_either_source_failure_and_empty_catalog() {
+        use crate::model::TrackSource::{Song, YouTube};
+        for (songs, videos, expected) in [
+            (Err("offline".into()), Ok(Page::from(vec![search_track("v", YouTube)])), "v"),
+            (Ok(Page::from(vec![search_track("s", Song)])), Err("offline".into()), "s"),
+            (Ok(Page::from(Vec::new())), Ok(Page::from(vec![search_track("v", YouTube)])), "v"),
+        ] {
+            let page = combine_searches(songs, videos).unwrap();
+            assert_eq!(page.tracks[0].id, expected);
+        }
+        let error = combine_searches(Err("catalog offline".into()), Err("uploads offline".into()))
+            .err().unwrap();
+        assert!(error.contains("catalog offline") && error.contains("uploads offline"));
+        assert!(combine_searches(Ok(Page::from(Vec::new())), Ok(Page::from(Vec::new())))
+            .unwrap().tracks.is_empty());
     }
 
     #[test]

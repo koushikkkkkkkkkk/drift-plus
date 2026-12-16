@@ -10,6 +10,7 @@ license = "GPL-3.0-or-later"
 [workspace]
 
 [dependencies]
+getrandom = "0.3.4"
 ratatui = "0.30.2"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
