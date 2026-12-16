@@ -531,14 +531,17 @@ Songs continuation pages remain available; YouTube contributes up to 25 uploads
 per query. `:youtube <query>` still searches only YouTube. Source tags survive
 saving/queueing without modifying titles; older saved tracks remain untagged.
 
-### Experimental Apple Music foundation
+### Apple Music via vibez (Linux, experimental)
 
-Interactive startup now offers a keyboard provider picker. Use
-`drift-plus youtube [query]` to go straight to the existing player.
-`drift-plus apple` opens experimental backend help; `apple login`, `apple status`,
-and `apple search <query>` provide a browser-authentication/catalog proof of concept.
-**Apple playback and Apple library support in the shared TUI are not implemented
- yet.** Authentication requires our own MusicKit developer-token arrangement;
-it does not silently use vibez's broker or saved credentials. See
-[Apple Music milestone notes](docs/apple-music.md) for setup, limitations and
-security details. Existing unprefixed query arguments still search YouTube.
+Select Apple at startup or use `drift-plus apple` to control your installed,
+authenticated vibez release over MPRIS. Install `playerctl`; optionally install
+`tmux` and run `drift-plus apple start` for a managed background session.
+No separate developer token is required for this installed-release bridge.
+
+**This is a playback-control panel, not the completed shared Apple UI.** Search,
+playlist selection, queue editing and volume still happen in vibez. Space, n/p,
+arrows, s/r control playback from Drift+. See [helper setup](docs/vibez-helper.md).
+
+Use `drift-plus youtube [query]` to launch the existing player directly.
+Independent Rust MusicKit probes remain available under `drift-plus apple native`
+and require separate developer credentials; see [milestone notes](docs/apple-music.md).

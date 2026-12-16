@@ -88,3 +88,8 @@ Changes to drift. Loosely follows [Keep A Changelog](https://keepachangelog.com/
   `apple` launch routing, loopback browser sign-in and catalog/account probes with
   isolated restricted Unix credential storage. Requires a separately supplied
   MusicKit developer token. Native Apple playback and shared Apple TUI are pending.
+
+- Add a Linux vibez MPRIS playback-control panel as the default Apple route,
+  with exact-player targeting, optional tmux launch/attach and no credential
+  copying. Search/library/queue editing remain in vibez; native Rust MusicKit
+  probes move under `apple native`. Read-only volume is explicitly unsupported.

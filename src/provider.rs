@@ -32,7 +32,7 @@ pub fn choose() -> Result<Option<Provider>> {
     loop {
         terminal.draw(|f| {
             let lines = format!(
-                "\n  {} YouTube\n  {} Apple Music (experimental: auth/catalog only)\n\n  ↑/↓ select · Enter launch · Esc quit",
+                "\n  {} YouTube\n  {} Apple Music (vibez playback bridge · Linux)\n\n  ↑/↓ select · Enter launch · Esc quit",
                 if apple { " " } else { "❯" }, if apple { "❯" } else { " " },
             );
             f.render_widget(Paragraph::new(lines).block(Block::default()

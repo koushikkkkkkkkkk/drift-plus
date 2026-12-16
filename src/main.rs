@@ -22,6 +22,7 @@ mod sync;
 mod sys;
 mod ui;
 mod ytmusic;
+mod vibez;
 
 use std::io::{self, IsTerminal, Write};
 use std::process::{Command, ExitCode, Stdio};

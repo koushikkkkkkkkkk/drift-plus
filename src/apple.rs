@@ -76,7 +76,7 @@ fn save_credentials(_: &Credentials) -> Result<()> {
 
 fn user_token() -> Result<String> {
     let path = credentials_path()?;
-    let metadata = fs::symlink_metadata(&path).context("Not signed in; run drift-plus apple login")?;
+    let metadata = fs::symlink_metadata(&path).context("Not signed in; run drift-plus apple native login")?;
     if !metadata.is_file() || metadata.len() > BODY_LIMIT as u64 {
         bail!("Invalid Apple credential file");
     }
@@ -192,7 +192,7 @@ fn login() -> Result<()> {
             let _ = reply(&mut stream, "400 Bad Request", "text/plain", "Invalid token");
         } else { let _ = reply(&mut stream, "403 Forbidden", "text/plain", "Forbidden"); }
     }
-    bail!("Apple sign-in timed out; run drift-plus apple login to retry")
+    bail!("Apple sign-in timed out; run drift-plus apple native login to retry")
 }
 
 fn api(path: &str, developer: &str, user: &str) -> Result<Value> {
@@ -219,7 +219,24 @@ fn encode(text: &str) -> String {
     } else { format!("%{b:02X}") }).collect()
 }
 
+/// Default Apple sessions use the installed release's authentication/playback.
+/// Independent MusicKit probes remain opt-in and do not share those credentials.
 pub fn run(args: &[String]) -> Result<()> {
+    match args.first().map(String::as_str) {
+        None => crate::vibez::run(false),
+        Some("start") if args.len() == 1 => crate::vibez::run(true),
+        Some("login") if args.len() == 1 => {
+            let status = std::process::Command::new("vibez").args(["auth", "login"])
+                .status().context("Cannot run vibez; install its official release first")?;
+            if !status.success() { bail!("Vibez sign-in failed; check its terminal message"); }
+            Ok(())
+        }
+        Some("native") => run_native(&args[1..]),
+        _ => bail!("Usage: drift-plus apple [start|login|native <action>]. Search/library selection currently happens in vibez; see docs/vibez-helper.md."),
+    }
+}
+
+fn run_native(args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("login") if args.len() == 1 => login(),
         Some("logout") if args.len() == 1 => {
@@ -248,7 +265,7 @@ pub fn run(args: &[String]) -> Result<()> {
             Ok(())
         }
         None => {
-            println!("Apple Music backend · experimental\n\nAvailable:\n  drift-plus apple login\n  drift-plus apple status\n  drift-plus apple search <query>\n  drift-plus apple logout\n\nNative Apple playback and the shared player UI are not implemented yet.\nYouTube remains available with drift-plus youtube."); Ok(())
+            println!("Apple Music backend · experimental\n\nAvailable:\n  drift-plus apple native login\n  drift-plus apple native status\n  drift-plus apple native search <query>\n  drift-plus apple native logout\n\nNative Apple playback and the shared player UI are not implemented yet.\nYouTube remains available with drift-plus youtube."); Ok(())
         }
         _ => bail!("Usage: drift-plus apple [login|status|search <query>|logout]"),
     }

@@ -1,4 +1,8 @@
-# Apple Music integration — milestone 1 (experimental)
+# Independent Rust Apple Music probes — experimental
+
+**The default Apple route now uses the installed vibez playback-control bridge.**
+See [vibez-helper.md](vibez-helper.md); it needs no independent developer token.
+The rest of this page documents the optional `apple native` probes, not that bridge.
 
 This is **not yet an Apple Music player**. The first vertical slice provides
 provider selection, independent credential storage, browser authorization,
@@ -29,10 +33,10 @@ An Apple Music subscription alone does not supply that developer token.
 On the user's local computer:
 
 ```text
-drift-plus apple login
-drift-plus apple status
-drift-plus apple search Drake The Heart Part 6
-drift-plus apple logout
+drift-plus apple native login
+drift-plus apple native status
+drift-plus apple native search Drake The Heart Part 6
+drift-plus apple native logout
 ```
 
 The browser page loads Apple's MusicKit JS, launches Apple authorization when
